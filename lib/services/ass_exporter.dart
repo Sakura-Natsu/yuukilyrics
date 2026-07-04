@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../models/lyric_ast.dart';
-import '../widgets/ass_export_dialog.dart';
+import '../screens/ass_export_screen.dart';
 
 class AssLineData {
   final LyricLine astLine;
@@ -99,9 +99,9 @@ class AssExporter {
     int fs = settings.fontSize;
     String fn = settings.fontName;
 
-    int outW = (fs * 7 / 75).round();
+    int outW = settings.outlineWidth;
     int rubyFs = (fs * 36 / 75).round();
-    int rubyOut = (fs * 5 / 75).round();
+    int rubyOut = (settings.outlineWidth * 5 / 7).round();
 
     int spacing = (fs * 12 / 75).round();
     int rubySpacing = (rubyFs * 12 / 75).round();
@@ -703,7 +703,7 @@ class AssExporter {
 
         double spacing = (fs * 12 / 75).roundToDouble();
         iconX += (fs - iconFs) / 2;
-        double outW = (fs * 7 / 75).roundToDouble();
+        double outW = settings.outlineWidth.toDouble();
         double dotW = _getCharWidth('●', iconFs, spacing);
         double totalW = dotW * 3;
 
@@ -824,8 +824,8 @@ class AssExporter {
 
     double spacing = (fs * 12 / 75).roundToDouble();
     double rubySpacing = (rubyFs * 12 / 75).roundToDouble();
-    double outW = (fs * 7 / 75).roundToDouble();
-    double rubyOut = (fs * 5 / 75).roundToDouble();
+    double outW = settings.outlineWidth.toDouble();
+    double rubyOut = (settings.outlineWidth * 5 / 7).roundToDouble();
 
     Duration currentTagTime = lineData.startTime;
 

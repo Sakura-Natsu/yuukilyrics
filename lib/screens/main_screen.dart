@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
+import '../services/ffmpeg_service.dart';
+import '../services/font_service.dart';
 import '../widgets/timeline_waveform.dart';
 import '../widgets/lyrics_editor.dart';
 import '../widgets/toolbar_area.dart';
@@ -13,7 +15,7 @@ import 'package:path_provider/path_provider.dart';
 import 'dart:io';
 import 'dart:convert';
 import 'dart:typed_data';
-import '../widgets/ass_export_dialog.dart';
+import 'ass_export_screen.dart';
 import '../services/ass_exporter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -232,23 +234,25 @@ class _MainScreenState extends State<MainScreen> {
       return;
     }
 
-    final settings = await showDialog<AssExportSettings>(
-      context: context,
-      builder: (context) => const AssExportDialog(),
-    );
-    if (settings == null) return; // User cancelled
+    _mediaPlayer.pause();
+    
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (context) => AssExportScreen(
+        mediaFilePath: _mediaFilePath,
+        document: _lyricsState.document,
+        onExport: (settings) async {
+          String filename = 'karaoke';
+          if (_mediaFilePath != null) {
+            filename = _mediaFilePath!.split(RegExp(r'[/\\]')).last;
+            final lastDotIdx = filename.lastIndexOf('.');
+            if (lastDotIdx != -1) {
+              filename = filename.substring(0, lastDotIdx);
+            }
+          }
 
-    String filename = 'karaoke';
-    if (_mediaFilePath != null) {
-      filename = _mediaFilePath!.split(RegExp(r'[/\\]')).last;
-      final lastDotIdx = filename.lastIndexOf('.');
-      if (lastDotIdx != -1) {
-        filename = filename.substring(0, lastDotIdx);
-      }
-    }
-
-    try {
-      final assContent = await AssExporter.generateAss(_lyricsState.document!, settings);
+          try {
+            final assContent = await AssExporter.generateAss(_lyricsState.document!, settings);
 
       if (Platform.isAndroid || Platform.isIOS) {
         final result = await _showMobileExportDialog(filename, '.ass');
@@ -295,12 +299,140 @@ class _MainScreenState extends State<MainScreen> {
         }
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('ASS 导出失败：$e')));
-      }
-    }
+            if (mounted) {
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(SnackBar(content: Text('导出失败: $e')));
+            }
+          }
+        },
+        onExportVideo: (settings) async {
+          if (_mediaFilePath == null) return;
+          
+          String filename = 'karaoke';
+          filename = _mediaFilePath!.split(RegExp(r'[/\\]')).last;
+          final lastDotIdx = filename.lastIndexOf('.');
+          if (lastDotIdx != -1) {
+            filename = filename.substring(0, lastDotIdx);
+          }
+          filename += '_hardsub';
+
+          String? outputPath;
+          if (Platform.isAndroid || Platform.isIOS) {
+            final tempDir = await getTemporaryDirectory();
+            outputPath = '${tempDir.path}/$filename.mp4';
+          } else {
+            outputPath = await FilePicker.saveFile(
+              dialogTitle: '选择保存视频的路径',
+              fileName: '$filename.mp4',
+              type: FileType.video,
+            );
+          }
+
+          if (outputPath == null) return;
+
+          ValueNotifier<double> progressNotifier = ValueNotifier(0.0);
+          bool isCancelled = false;
+          final ffmpegService = FfmpegService();
+          final fontService = FontService();
+
+          showDialog(
+            context: context,
+            barrierDismissible: false,
+            builder: (ctx) => AlertDialog(
+              title: const Text('正在压制视频...'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('正在使用 FFmpeg 进行硬字幕压制，请耐心等待。'),
+                  const SizedBox(height: 16),
+                  ValueListenableBuilder<double>(
+                    valueListenable: progressNotifier,
+                    builder: (context, value, child) {
+                      return Column(
+                        children: [
+                          LinearProgressIndicator(value: value),
+                          const SizedBox(height: 8),
+                          Text('${(value * 100).toStringAsFixed(1)}%'),
+                        ],
+                      );
+                    },
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () {
+                    isCancelled = true;
+                    ffmpegService.cancelExport();
+                    Navigator.of(ctx).pop();
+                  },
+                  child: const Text('取消'),
+                ),
+              ],
+            ),
+          );
+
+          try {
+            // Generate ASS
+            final assContent = await AssExporter.generateAss(_lyricsState.document!, settings);
+            final tempDir = await getTemporaryDirectory();
+            final tempAssFile = File('${tempDir.path}/temp_export.ass');
+            await tempAssFile.writeAsString(assContent);
+
+            // Sandbox Font
+            final sandboxDir = await fontService.getSandboxFontsDir();
+
+            await ffmpegService.exportVideo(
+              videoPath: _mediaFilePath!,
+              assPath: tempAssFile.path,
+              fontName: settings.fontName,
+              fontSandboxDir: sandboxDir,
+              outputPath: outputPath,
+              useHwAccel: true,
+              padVideo: false,
+              onProgress: (p) {
+                if (!isCancelled) progressNotifier.value = p;
+              },
+            );
+
+            if (!isCancelled && mounted) {
+              Navigator.of(context).pop(); // close dialog
+              
+              if (Platform.isAndroid || Platform.isIOS) {
+                await SharePlus.instance.share(
+                  ShareParams(
+                    files: [XFile(outputPath)],
+                    subject: '导出视频: $filename.mp4',
+                  ),
+                );
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('已成功导出视频至：$outputPath')),
+                );
+              }
+            }
+          } catch (e) {
+            if (mounted) {
+              if (Navigator.canPop(context)) Navigator.of(context).pop();
+              showDialog(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('压制失败'),
+                  content: SingleChildScrollView(child: SelectableText(e.toString())),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: const Text('确定'),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+        },
+      )),
+    );
   }
 
   void _showAboutDialog(BuildContext context) {
