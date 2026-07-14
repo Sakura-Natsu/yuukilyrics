@@ -6,11 +6,13 @@ import 'package:media_kit_video/media_kit_video.dart';
 class AssPreviewScreen extends StatefulWidget {
   final String mediaPath;
   final String assFilePath;
+  final String? fontSandboxDir;
 
   const AssPreviewScreen({
     super.key,
     required this.mediaPath,
     required this.assFilePath,
+    this.fontSandboxDir,
   });
 
   @override
@@ -20,6 +22,7 @@ class AssPreviewScreen extends StatefulWidget {
 class _AssPreviewScreenState extends State<AssPreviewScreen> {
   late final Player player;
   late final VideoController controller;
+  bool _isFastForwarding = false;
 
   @override
   void initState() {
@@ -32,14 +35,24 @@ class _AssPreviewScreenState extends State<AssPreviewScreen> {
     ]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
 
-    player = Player(configuration: const PlayerConfiguration(libass: true));
+    player = Player(configuration: const PlayerConfiguration(libass: true, pitch: false));
     controller = VideoController(player);
+
+    if (player.platform is NativePlayer) {
+      final np = player.platform as NativePlayer;
+      np.setProperty('hr-seek', 'yes');
+      np.setProperty('hr-seek-framedrop', 'no');
+      np.setProperty('hwdec', 'no'); // Disable hardware decoding
+      if (widget.fontSandboxDir != null) {
+        np.setProperty('sub-fonts-dir', widget.fontSandboxDir!);
+      }
+    }
 
     _initPlayer();
   }
 
   Future<void> _initPlayer() async {
-    await player.open(Media(widget.mediaPath));
+    await player.open(Media(widget.mediaPath), play: false);
     await player.setSubtitleTrack(SubtitleTrack.uri(Uri.file(widget.assFilePath).toString()));
     player.play();
   }
@@ -59,6 +72,29 @@ class _AssPreviewScreenState extends State<AssPreviewScreen> {
     super.dispose();
   }
 
+  void _onDoubleTapDown(TapDownDetails details) {
+    final screenWidth = MediaQuery.of(context).size.width;
+    final isLeft = details.globalPosition.dx < screenWidth / 2;
+    final seekAmount = const Duration(seconds: 5);
+    final currentPos = player.state.position;
+
+    if (isLeft) {
+      player.seek(currentPos - seekAmount);
+    } else {
+      player.seek(currentPos + seekAmount);
+    }
+  }
+
+  void _onLongPressStart(LongPressStartDetails details) {
+    setState(() => _isFastForwarding = true);
+    player.setRate(2.0);
+  }
+
+  void _onLongPressEnd(LongPressEndDetails details) {
+    setState(() => _isFastForwarding = false);
+    player.setRate(1.0);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -66,11 +102,41 @@ class _AssPreviewScreenState extends State<AssPreviewScreen> {
       body: Stack(
         children: [
           Center(
-            child: Video(
-              controller: controller,
-              controls: MaterialVideoControls,
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onDoubleTapDown: _onDoubleTapDown,
+              onDoubleTap: () {}, // Required to capture double tap
+              onLongPressStart: _onLongPressStart,
+              onLongPressEnd: _onLongPressEnd,
+              child: Video(
+                controller: controller,
+                controls: MaterialVideoControls,
+              ),
             ),
           ),
+          if (_isFastForwarding)
+            Positioned(
+              top: 48,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('2x 播放中', style: TextStyle(color: Colors.white)),
+                      SizedBox(width: 8),
+                      Icon(Icons.fast_forward, color: Colors.white, size: 16),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           Positioned(
             top: 16,
             left: 16,

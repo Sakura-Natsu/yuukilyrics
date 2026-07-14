@@ -34,6 +34,8 @@ class _MainScreenState extends State<MainScreen> {
   bool _isLoadingMedia = false;
   String? _mediaFilePath;
 
+  int _selectedPageIndex = 0;
+
   @override
   void initState() {
     super.initState();
@@ -226,30 +228,15 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
-  Future<void> _exportAss() async {
-    if (_lyricsState.document == null || _lyricsState.document!.lines.isEmpty) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('歌词内容为空，无法导出。')));
-      return;
+  Future<void> _onExport(AssExportSettings settings) async {
+    String filename = 'karaoke';
+    if (_mediaFilePath != null) {
+      filename = _mediaFilePath!.split(RegExp(r'[/\\]')).last;
+      final lastDotIdx = filename.lastIndexOf('.');
+      if (lastDotIdx != -1) {
+        filename = filename.substring(0, lastDotIdx);
+      }
     }
-
-    _mediaPlayer.pause();
-    
-    await Navigator.push(
-      context,
-      MaterialPageRoute(builder: (context) => AssExportScreen(
-        mediaFilePath: _mediaFilePath,
-        document: _lyricsState.document,
-        onExport: (settings) async {
-          String filename = 'karaoke';
-          if (_mediaFilePath != null) {
-            filename = _mediaFilePath!.split(RegExp(r'[/\\]')).last;
-            final lastDotIdx = filename.lastIndexOf('.');
-            if (lastDotIdx != -1) {
-              filename = filename.substring(0, lastDotIdx);
-            }
-          }
 
           try {
             final assContent = await AssExporter.generateAss(_lyricsState.document!, settings);
@@ -305,8 +292,9 @@ class _MainScreenState extends State<MainScreen> {
               ).showSnackBar(SnackBar(content: Text('导出失败: $e')));
             }
           }
-        },
-        onExportVideo: (settings) async {
+          }
+
+  Future<void> _onExportVideo(AssExportSettings settings) async {
           if (_mediaFilePath == null) return;
           
           String filename = 'karaoke';
@@ -381,12 +369,20 @@ class _MainScreenState extends State<MainScreen> {
             await tempAssFile.writeAsString(assContent);
 
             // Sandbox Font
+            String exportFontName = settings.fontName;
+            if (settings.customFontPath != null) {
+              try {
+                 exportFontName = await fontService.processAndSandboxFont(settings.customFontPath!);
+              } catch (e) {
+                 print('Failed to process custom font: $e');
+              }
+            }
             final sandboxDir = await fontService.getSandboxFontsDir();
 
             await ffmpegService.exportVideo(
               videoPath: _mediaFilePath!,
               assPath: tempAssFile.path,
-              fontName: settings.fontName,
+              fontName: exportFontName,
               fontSandboxDir: sandboxDir,
               outputPath: outputPath,
               useHwAccel: true,
@@ -430,8 +426,53 @@ class _MainScreenState extends State<MainScreen> {
               );
             }
           }
-        },
-      )),
+  }
+
+  void _showFilesBottomSheet() {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.audio_file),
+                title: const Text('打开媒体 (Open Media)'),
+                subtitle: const Text('导入你要编辑的音频或视频文件'),
+                enabled: !_isLoadingMedia,
+                onTap: () {
+                  Navigator.pop(ctx);
+                  if (!_isLoadingMedia) _openMedia();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.description),
+                title: const Text('打开歌词 (Open LRC)'),
+                subtitle: const Text('导入外部 LRC 歌词文件进行编辑'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _openLrc();
+                },
+              ),
+              const Divider(),
+              ListTile(
+                leading: const Icon(Icons.note),
+                title: const Text('导出 LRC 歌词'),
+                subtitle: const Text('将当前时间轴导出为标准 LRC 格式'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _exportLrc();
+                },
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -497,31 +538,65 @@ class _MainScreenState extends State<MainScreen> {
     );
   }
 
+  Widget _buildDrawer(BuildContext context) {
+    return NavigationDrawer(
+      selectedIndex: _selectedPageIndex,
+      onDestinationSelected: (int index) {
+        if (index == 2) {
+          Navigator.pop(context); // close drawer
+          _showAboutDialog(context);
+        } else {
+          setState(() {
+            _selectedPageIndex = index;
+          });
+          Navigator.pop(context); // close drawer
+        }
+      },
+      children: const [
+        Padding(
+          padding: EdgeInsets.fromLTRB(28, 24, 28, 16),
+          child: Text(
+            'yuukilyrics',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+        ),
+        NavigationDrawerDestination(
+          icon: Icon(Icons.timer),
+          label: Text('Timing'),
+        ),
+        NavigationDrawerDestination(
+          icon: Icon(Icons.movie_creation),
+          label: Text('ASS Studio'),
+        ),
+        Divider(),
+        NavigationDrawerDestination(
+          icon: Icon(Icons.info_outline),
+          label: Text('About'),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    return IndexedStack(
+      index: _selectedPageIndex,
+      children: [
+        _buildTimingScreen(context),
+        AssExportScreen(
+          drawer: _buildDrawer(context),
+          mediaFilePath: _mediaFilePath,
+          document: _lyricsState.document,
+          onExport: _onExport,
+          onExportVideo: _onExportVideo,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTimingScreen(BuildContext context) {
     return Scaffold(
-      drawer: NavigationDrawer(
-        selectedIndex: null,
-        onDestinationSelected: (int index) {
-          if (index == 0) {
-            Navigator.pop(context); // close drawer
-            _showAboutDialog(context);
-          }
-        },
-        children: const [
-          Padding(
-            padding: EdgeInsets.fromLTRB(28, 24, 28, 16),
-            child: Text(
-              'yuukilyrics',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-            ),
-          ),
-          NavigationDrawerDestination(
-            icon: Icon(Icons.info_outline),
-            label: Text('About'),
-          ),
-        ],
-      ),
+      drawer: _buildDrawer(context),
       appBar: AppBar(
         title: const Text(
           'yuukilyrics',
@@ -538,52 +613,10 @@ class _MainScreenState extends State<MainScreen> {
                 child: CircularProgressIndicator(strokeWidth: 2),
               ),
             ),
-          MenuAnchor(
-            builder:
-                (
-                  BuildContext context,
-                  MenuController controller,
-                  Widget? child,
-                ) {
-                  return IconButton(
-                    tooltip: 'Files',
-                    icon: const Icon(Icons.file_open),
-                    onPressed: () {
-                      if (controller.isOpen) {
-                        controller.close();
-                      } else {
-                        controller.open();
-                      }
-                    },
-                  );
-                },
-            menuChildren: [
-              MenuItemButton(
-                leadingIcon: const Icon(Icons.audio_file),
-                onPressed: _isLoadingMedia
-                    ? null
-                    : () {
-                        if (!_isLoadingMedia) _openMedia();
-                      },
-                child: const Text('Open Media'),
-              ),
-              MenuItemButton(
-                leadingIcon: const Icon(Icons.description),
-                onPressed: _openLrc,
-                child: const Text('Open LRC'),
-              ),
-              const Divider(),
-              MenuItemButton(
-                leadingIcon: const Icon(Icons.note),
-                onPressed: _exportLrc,
-                child: const Text('Export LRC'),
-              ),
-              MenuItemButton(
-                leadingIcon: const Icon(Icons.subtitles),
-                onPressed: _exportAss,
-                child: const Text('Export ASS'),
-              ),
-            ],
+          IconButton(
+            tooltip: 'Files',
+            icon: const Icon(Icons.file_open),
+            onPressed: _showFilesBottomSheet,
           ),
           const SizedBox(width: 8),
           IconButton(

@@ -486,8 +486,6 @@ class _LyricsEditorState extends State<LyricsEditor> {
               return const SizedBox(height: 8);
             }
             final line = currentDoc.lines[lineIndex];
-            if (line.nodes.isEmpty) return const SizedBox(height: 8);
-
             // Check if line has any visible content
             bool hasContent = line.nodes.any(
               (n) =>
@@ -495,7 +493,22 @@ class _LyricsEditorState extends State<LyricsEditor> {
                   n is LyricTimeTag ||
                   (n is LyricText && n.text.trim().isNotEmpty),
             );
-            if (!hasContent) return const SizedBox(height: 8);
+            if (line.nodes.isEmpty || !hasContent) {
+              return Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10.0, horizontal: 8.0),
+                  child: Container(
+                    width: 32,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+              );
+            }
 
             final cells = _buildCharCells(line.nodes, lineIndex);
             if (cells.isEmpty) return const SizedBox(height: 8);
@@ -626,7 +639,7 @@ class _LyricsEditorState extends State<LyricsEditor> {
         // Find next cell with a startTime
         Duration? nextStart;
         for (int j = i + 1; j < cells.length; j++) {
-          if (cells[j].startTimes.isNotEmpty) {
+          if (cells[j].startTimes.isNotEmpty && cells[j].startTimes.first != null) {
             nextStart = cells[j].startTimes.first;
             break;
           }
@@ -665,6 +678,7 @@ class _LyricsEditorState extends State<LyricsEditor> {
         }
         if (prevIdx >= 0 &&
             cells[prevIdx].startTimes.isNotEmpty &&
+            cells[prevIdx].startTimes.first != null &&
             cells[prevIdx].endTime != null) {
           // Count how many chars share this time span
           int spanStart = prevIdx;
@@ -763,8 +777,8 @@ class _LyricsEditorState extends State<LyricsEditor> {
 
     final bool isMobile = Platform.isAndroid || Platform.isIOS;
 
-    return GestureDetector(
-      onTap: () {
+    return Listener(
+      onPointerDown: (_) {
         widget.lyricsState.setSelection(
           cell.lineIndex,
           cell.nodeIndex,
@@ -772,18 +786,19 @@ class _LyricsEditorState extends State<LyricsEditor> {
           cell.tagNodeIndex,
         );
       },
-      onDoubleTap: (!isMobile && globalStartTime != null)
-          ? () {
-              widget.mediaPlayer?.seek(globalStartTime);
-              widget.mediaPlayer?.play();
-            }
-          : null,
-      onLongPress: (globalStartTime != null)
-          ? () {
-              widget.mediaPlayer?.seek(globalStartTime);
-              widget.mediaPlayer?.play();
-            }
-          : null,
+      child: GestureDetector(
+        onDoubleTap: (!isMobile && globalStartTime != null)
+            ? () {
+                widget.mediaPlayer?.seek(globalStartTime);
+                widget.mediaPlayer?.play();
+              }
+            : null,
+        onLongPress: (globalStartTime != null)
+            ? () {
+                widget.mediaPlayer?.seek(globalStartTime);
+                widget.mediaPlayer?.play();
+              }
+            : null,
       child: Container(
         decoration: BoxDecoration(
           color: (isSelected || isActiveCursorNode)
@@ -850,8 +865,8 @@ class _LyricsEditorState extends State<LyricsEditor> {
                             : cs.primary.withAlpha(180);
                       }
 
-                      return GestureDetector(
-                        onTap: () => widget.lyricsState.setActiveCursorByTap(
+                      return Listener(
+                        onPointerDown: (_) => widget.lyricsState.setActiveCursorByTap(
                           cell.lineIndex,
                           cell.nodeIndex,
                           slotIdx,
@@ -894,6 +909,7 @@ class _LyricsEditorState extends State<LyricsEditor> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

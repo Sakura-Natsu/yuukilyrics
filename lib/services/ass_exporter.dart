@@ -46,6 +46,27 @@ class AssExporter {
     final sb = StringBuffer();
     _writeHeader(sb, settings);
 
+    // Pre-calculate line singer mapping
+    Map<LyricLine, int> lineSingerMap = {};
+    int? currentSingerIdx;
+    
+    // Sort singer colors by prefix length descending
+    List<SingerColorInfo> sortedSingers = List.from(settings.singerColors);
+    sortedSingers.sort((a, b) => b.prefix.length.compareTo(a.prefix.length));
+    
+    for (var line in doc.lines) {
+      String plainText = _getPlainText(line);
+      for (int i = 0; i < sortedSingers.length; i++) {
+        if (plainText.startsWith(sortedSingers[i].prefix)) {
+          currentSingerIdx = settings.singerColors.indexOf(sortedSingers[i]);
+          break;
+        }
+      }
+      if (currentSingerIdx != null) {
+        lineSingerMap[line] = currentSingerIdx;
+      }
+    }
+
     final blocks = _groupLinesIntoBlocks(doc, settings);
 
     Map<int, Duration> yEndTimes = {};
@@ -72,7 +93,7 @@ class AssExporter {
         }
       }
 
-      _writeBlock(sb, block, settings, yEndTimes, lastInterludeEnd);
+      _writeBlock(sb, block, settings, yEndTimes, lastInterludeEnd, lineSingerMap);
 
       if (block.lines.isNotEmpty) {
         Duration maxEnd = Duration.zero;
@@ -83,6 +104,18 @@ class AssExporter {
       }
     }
 
+    return sb.toString();
+  }
+
+  static String _getPlainText(LyricLine line) {
+    final sb = StringBuffer();
+    for (var node in line.nodes) {
+      if (node is LyricText) {
+        sb.write(node.text);
+      } else if (node is LyricRuby) {
+        sb.write(node.baseText);
+      }
+    }
     return sb.toString();
   }
 
@@ -303,7 +336,7 @@ class AssExporter {
       final startTime = _getLineStartTime(line);
       final endTime = _getLineEndTime(line, startTime);
 
-      final double maxLineW = 1600;
+      final double maxLineW = 1800;
       double lineSpacingVal = (fs * 12 / 75).roundToDouble();
       double width = _getLineWidth(line, fs, lineSpacingVal);
 
@@ -543,10 +576,6 @@ class AssExporter {
         for (int r = 0; r < rowAtoms.length; r++) {
           var rAtoms = rowAtoms[r];
           List<LyricNode> row = [];
-          String currentText = '';
-          Duration? currentTextStart;
-          Duration? currentTextEnd;
-
           if (r > 0 && rAtoms.isNotEmpty && rAtoms[0].textChar != null) {
             row.add(LyricTimeTag(time: _formatTime(rAtoms[0].activeTime)));
           } else if (r > 0 &&
@@ -558,29 +587,13 @@ class AssExporter {
           for (int i = 0; i < rAtoms.length; i++) {
             var atom = rAtoms[i];
             if (atom.textChar != null) {
-              if (currentText.isEmpty) {
-                currentTextStart = atom.activeTime;
-              }
-              currentText += atom.textChar!;
-              currentTextEnd = atom.nextTime;
+              var newTextNode = LyricText(atom.textChar!);
+              row.add(newTextNode);
+              nodeStartTimes[newTextNode] = atom.activeTime;
+              nodeEndTimes[newTextNode] = atom.nextTime;
             } else {
-              if (currentText.isNotEmpty) {
-                var newTextNode = LyricText(currentText);
-                row.add(newTextNode);
-                nodeStartTimes[newTextNode] = currentTextStart!;
-                nodeEndTimes[newTextNode] = currentTextEnd!;
-                currentText = '';
-                currentTextStart = null;
-                currentTextEnd = null;
-              }
               row.add(atom.originalNode);
             }
-          }
-          if (currentText.isNotEmpty) {
-            var newTextNode = LyricText(currentText);
-            row.add(newTextNode);
-            nodeStartTimes[newTextNode] = currentTextStart!;
-            nodeEndTimes[newTextNode] = currentTextEnd!;
           }
 
           rows.add(row);
@@ -639,6 +652,7 @@ class AssExporter {
     AssExportSettings settings,
     Map<int, Duration> yEndTimes,
     Duration lastInterludeEnd,
+    Map<LyricLine, int> lineSingerMap,
   ) {
     if (block.lines.isEmpty) return;
 
@@ -751,20 +765,37 @@ class AssExporter {
       final lineData = block.lines[i];
       int slot = settings.pagingMode == AssPagingMode.auto2Lines ? i % 2 : i;
 
-      Duration displayStart =
-          lineData.startTime - const Duration(milliseconds: 3000);
-      if (i == 0 && preludeStart < displayStart && hasCountdown) {
-        displayStart = preludeStart;
-      }
-      Duration displayEnd =
-          lineData.endTime + const Duration(milliseconds: 200);
-
       List<double> startXs = [];
       List<double> ys = [];
+      List<Duration> displayStarts = [];
+      List<Duration> displayEnds = [];
 
       for (int r = 0; r < lineData.rows.length; r++) {
         final rowWidth = lineData.rowWidths[r];
         final y = startY + currentVisualRow * lineSpacing;
+
+        // Compute per-row start/end times from actual node timing
+        Duration rowStartTime = lineData.startTime;
+        Duration rowEndTime = lineData.endTime;
+        final rowNodes = lineData.rows[r];
+        for (var node in rowNodes) {
+          if (lineData.nodeStartTimes.containsKey(node)) {
+            rowStartTime = lineData.nodeStartTimes[node]!;
+            break;
+          }
+        }
+        for (var node in rowNodes.reversed) {
+          if (lineData.nodeEndTimes.containsKey(node)) {
+            rowEndTime = lineData.nodeEndTimes[node]!;
+            break;
+          }
+        }
+
+        Duration displayStart = rowStartTime - const Duration(milliseconds: 3000);
+        if (i == 0 && r == 0 && preludeStart < displayStart && hasCountdown) {
+          displayStart = preludeStart;
+        }
+        Duration displayEnd = rowEndTime + const Duration(milliseconds: 200);
 
         double x = centerX;
         if (settings.pagingMode == AssPagingMode.auto2Lines) {
@@ -792,6 +823,13 @@ class AssExporter {
           }
         }
 
+        // Clamp x to keep text within screen bounds
+        const double screenMargin = 30.0;
+        if (x < screenMargin) x = screenMargin;
+        if (x + rowWidth > playResX - screenMargin) {
+          x = playResX - screenMargin - rowWidth;
+        }
+
         int roundedY = y.round();
         if (yEndTimes.containsKey(roundedY) &&
             displayStart < yEndTimes[roundedY]!) {
@@ -803,10 +841,13 @@ class AssExporter {
 
         startXs.add(x);
         ys.add(y);
+        displayStarts.add(displayStart);
+        displayEnds.add(displayEnd);
         currentVisualRow++;
       }
 
-      _writeLine(sb, lineData, startXs, ys, displayStart, displayEnd, fs, settings);
+      int? sIdx = lineSingerMap[lineData.astLine];
+      _writeLine(sb, lineData, startXs, ys, displayStarts, displayEnds, fs, settings, sIdx);
     }
   }
 
@@ -815,10 +856,11 @@ class AssExporter {
     AssLineData lineData,
     List<double> startXs,
     List<double> ys,
-    Duration displayStart,
-    Duration displayEnd,
+    List<Duration> displayStarts,
+    List<Duration> displayEnds,
     double fs,
     AssExportSettings settings,
+    int? sIdx,
   ) {
     double rubyFs = fs * 36 / 75;
 
@@ -833,14 +875,16 @@ class AssExporter {
       final rowNodes = lineData.rows[r];
       double currentX = startXs[r];
       final y = ys[r];
+      final displayStart = displayStarts[r];
+      final displayEnd = displayEnds[r];
 
       for (int i = 0; i < rowNodes.length; i++) {
         var node = rowNodes[i];
         if (node is LyricTimeTag && node.time.isNotEmpty) {
           currentTagTime = _parseTime(node.time);
         } else if (node is LyricText || node is LyricRuby) {
-          String unsungOutlineColor = _colorToAss(settings.edgeColor);
-          String sungOutlineColor = '&H96E1FF&';
+          String unsungOutlineColor = sIdx != null ? _colorToAss(settings.singerColors[sIdx].edgeColor) : _colorToAss(settings.edgeColor);
+          String sungOutlineColor = sIdx != null ? _colorToAss(settings.singerColors[sIdx].edgeColor) : '&H96E1FF&';
           Duration activeTime = lineData.nodeStartTimes[node] ?? currentTagTime;
           Duration nextTagTime = lineData.nodeEndTimes[node] ?? currentTagTime;
           currentTagTime = nextTagTime;

@@ -6,10 +6,22 @@ import 'package:path_provider/path_provider.dart';
 import 'dart:io';
 import 'ass_preview_screen.dart';
 
+import '../services/font_service.dart';
+import 'package:file_picker/file_picker.dart';
+
 enum AssPagingMode { auto2Lines, emptyLineDelimited }
+
+class SingerColorInfo {
+  String prefix;
+  Color primaryColor;
+  Color edgeColor;
+  SingerColorInfo(this.prefix, this.primaryColor, this.edgeColor);
+}
 
 class AssExportSettings {
   final String fontName;
+  final String? customFontPath;
+  final List<SingerColorInfo> singerColors;
   final Color primaryColor;
   final int fontSize;
   final AssPagingMode pagingMode;
@@ -20,6 +32,8 @@ class AssExportSettings {
 
   AssExportSettings({
     required this.fontName,
+    this.customFontPath,
+    required this.singerColors,
     required this.primaryColor,
     required this.fontSize,
     required this.pagingMode,
@@ -31,6 +45,7 @@ class AssExportSettings {
 }
 
 class AssExportScreen extends StatefulWidget {
+  final Widget? drawer;
   final Future<void> Function(AssExportSettings settings) onExport;
   final Future<void> Function(AssExportSettings settings)? onExportVideo;
   final String? mediaFilePath;
@@ -38,6 +53,7 @@ class AssExportScreen extends StatefulWidget {
 
   const AssExportScreen({
     super.key,
+    this.drawer,
     required this.onExport,
     this.onExportVideo,
     this.mediaFilePath,
@@ -49,6 +65,8 @@ class AssExportScreen extends StatefulWidget {
 }
 
 class _AssExportScreenState extends State<AssExportScreen> {
+  String? _customFontPath;
+  List<SingerColorInfo> _singerColors = [];
   Color _selectedColor = const Color(0xFF0000AF);
   Color _edgeColor = const Color(0xFF96BFFF); // default: 150, 191, 255
   double _fontSize = 85.0;
@@ -86,7 +104,32 @@ class _AssExportScreenState extends State<AssExportScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('导出 ASS')),
+      drawer: widget.drawer,
+      appBar: AppBar(
+        title: const Text('导出 ASS'),
+        actions: [
+          IconButton(
+            onPressed: (widget.mediaFilePath == null || widget.document == null)
+                ? null
+                : _previewAss,
+            icon: const Icon(Icons.play_circle_outline),
+            tooltip: '预览',
+          ),
+          const SizedBox(width: 8),
+          IconButton(
+            onPressed: _isExporting ? null : _showExportOptions,
+            icon: _isExporting
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.download),
+            tooltip: '导出',
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(24.0),
         child: Column(
@@ -255,16 +298,119 @@ class _AssExportScreenState extends State<AssExportScreen> {
             ),
             const SizedBox(height: 32),
             const Text(
+              '演唱者分色',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              '为不同前缀的演唱者行设置专属高亮色和发光色。匹配时优先匹配长前缀。不包含前缀或未能匹配的行将使用默认主题色。',
+              style: TextStyle(fontSize: 13, color: Colors.white54),
+            ),
+            const SizedBox(height: 12),
+            for (int i = 0; i < _singerColors.length; i++)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8.0),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                          hintText: '前缀 (如: ◆●)',
+                        ),
+                        controller: TextEditingController(text: _singerColors[i].prefix)
+                          ..selection = TextSelection.collapsed(offset: _singerColors[i].prefix.length),
+                        onChanged: (val) {
+                          _singerColors[i].prefix = val;
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Column(
+                      children: [
+                        GestureDetector(
+                          onTap: () async {
+                            Color? newColor = await _showColorPickerForSinger(_singerColors[i].primaryColor, true);
+                            if (newColor != null) {
+                              setState(() {
+                                _singerColors[i].primaryColor = newColor;
+                              });
+                            }
+                          },
+                          child: Container(
+                            width: 32,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              color: _singerColors[i].primaryColor,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: Colors.white, width: 2),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 12),
+                    Column(
+                      children: [
+                        GestureDetector(
+                          onTap: () async {
+                            Color? newColor = await _showColorPickerForSinger(_singerColors[i].edgeColor, false);
+                            if (newColor != null) {
+                              setState(() {
+                                _singerColors[i].edgeColor = newColor;
+                              });
+                            }
+                          },
+                          child: Container(
+                            width: 32,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              color: _singerColors[i].edgeColor,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: Colors.white, width: 2),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton(
+                      icon: const Icon(Icons.delete, color: Colors.redAccent),
+                      onPressed: () {
+                        setState(() {
+                          _singerColors.removeAt(i);
+                        });
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 8),
+            ElevatedButton.icon(
+              onPressed: () {
+                setState(() {
+                  _singerColors.add(SingerColorInfo('◆', const Color(0xFF0000AF), const Color(0xFF96BFFF)));
+                });
+              },
+              icon: const Icon(Icons.add),
+              label: const Text('添加演唱者颜色'),
+            ),
+            const SizedBox(height: 32),
+            const Text(
               '字幕字体:',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: _fontController,
-              decoration: const InputDecoration(
+              readOnly: _customFontPath != null,
+              decoration: InputDecoration(
                 isDense: true,
-                border: OutlineInputBorder(),
-                hintText: '输入字体名称',
+                border: const OutlineInputBorder(),
+                hintText: '字体名',
+                filled: _customFontPath != null,
+                fillColor: _customFontPath != null ? Colors.grey.withOpacity(0.2) : null,
               ),
             ),
             const SizedBox(height: 12),
@@ -279,14 +425,30 @@ class _AssExportScreenState extends State<AssExportScreen> {
                     });
                   },
                 ),
-                ActionChip(
-                  label: const Text('BIZ UDP明朝'),
-                  onPressed: () {
-                    setState(() {
-                      _fontController.text = 'BIZ UDP明朝';
-                    });
-                  },
-                ),
+                  ActionChip(
+                    label: const Text('BIZ UDPGothic'),
+                    onPressed: () {
+                      setState(() {
+                        _fontController.text = 'BIZ UDPGothic';
+                      });
+                    },
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.file_open, size: 16),
+                    label: Text(_customFontPath == null ? '选择本地字体' : '已选择: ${_customFontPath!.split(RegExp(r'[/\\]')).last}'),
+                    onPressed: _pickCustomFont,
+                  ),
+                  if (_customFontPath != null)
+                    ActionChip(
+                      avatar: const Icon(Icons.clear, size: 16),
+                      label: const Text('清除'),
+                      onPressed: () {
+                        setState(() {
+                          _customFontPath = null;
+                          _fontController.text = 'Kosugi Maru';
+                        });
+                      },
+                    ),
               ],
             ),
             const SizedBox(height: 32),
@@ -377,46 +539,6 @@ class _AssExportScreenState extends State<AssExportScreen> {
           ],
         ),
       ),
-      floatingActionButton: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          FloatingActionButton.extended(
-            heroTag: 'preview_btn',
-            onPressed: (widget.mediaFilePath == null || widget.document == null)
-                ? null
-                : _previewAss,
-            icon: const Icon(Icons.play_circle_outline),
-            label: const Text(
-              '预览',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-            backgroundColor:
-                (widget.mediaFilePath == null || widget.document == null)
-                ? Colors.grey.withValues(alpha: 0.3)
-                : Theme.of(context).colorScheme.secondaryContainer,
-            foregroundColor:
-                (widget.mediaFilePath == null || widget.document == null)
-                ? Colors.grey
-                : Theme.of(context).colorScheme.onSecondaryContainer,
-          ),
-          const SizedBox(width: 16),
-          FloatingActionButton.extended(
-            heroTag: 'export_btn',
-            onPressed: _isExporting ? null : _showExportOptions,
-            icon: _isExporting
-                ? const SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.download),
-            label: Text(
-              _isExporting ? '导出中...' : '导出 ▾',
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -425,6 +547,8 @@ class _AssExportScreenState extends State<AssExportScreen> {
       fontName: _fontController.text.trim().isEmpty
           ? 'Kosugi Maru'
           : _fontController.text.trim(),
+      customFontPath: _customFontPath,
+      singerColors: _singerColors,
       primaryColor: _selectedColor,
       fontSize: _fontSize.toInt(),
       pagingMode: _pagingMode,
@@ -514,6 +638,13 @@ class _AssExportScreenState extends State<AssExportScreen> {
     final tempFile = File('${tempDir.path}/preview_temp.ass');
     await tempFile.writeAsString(assContent);
 
+    String? fontSandboxDir;
+    if (settings.customFontPath != null) {
+      final fontService = FontService();
+      await fontService.processAndSandboxFont(settings.customFontPath!);
+      fontSandboxDir = await fontService.getSandboxFontsDir();
+    }
+
     if (mounted) {
       Navigator.push(
         context,
@@ -521,6 +652,7 @@ class _AssExportScreenState extends State<AssExportScreen> {
           builder: (_) => AssPreviewScreen(
             mediaPath: widget.mediaFilePath!,
             assFilePath: tempFile.path,
+            fontSandboxDir: fontSandboxDir,
           ),
         ),
       );
@@ -603,5 +735,129 @@ class _AssExportScreenState extends State<AssExportScreen> {
         }
       });
     }
+  }
+  Future<void> _pickCustomFont() async {
+    final result = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['ttf', 'otf'],
+    );
+    if (result != null && result.files.single.path != null) {
+      try {
+        final fontService = FontService();
+        final internalName = await fontService.processAndSandboxFont(result.files.single.path!);
+        setState(() {
+          _customFontPath = result.files.single.path;
+          _fontController.text = internalName;
+        });
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('解析字体失败: $e')));
+        }
+      }
+    }
+  }
+
+  Future<Color?> _showColorPickerForSinger(Color initialColor, bool isPrimary) async {
+    String hexInput = '#';
+    Color previewColor = initialColor;
+    final presets = isPrimary ? _presetColors : _presetEdgeColors;
+
+    return await showDialog<Color>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('自定义颜色'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 100,
+                    height: 100,
+                    decoration: BoxDecoration(
+                      color: previewColor,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 3),
+                      boxShadow: [
+                        BoxShadow(
+                          color: previewColor.withValues(alpha: 0.5),
+                          blurRadius: 12,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      for (var color in presets)
+                        GestureDetector(
+                          onTap: () {
+                            setDialogState(() {
+                              previewColor = color;
+                            });
+                          },
+                          child: Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: color,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Colors.white24),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    autofocus: true,
+                    decoration: const InputDecoration(
+                      labelText: 'HEX 颜色值',
+                      hintText: '例: #FF0000',
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (val) {
+                      hexInput = val.trim();
+                      if (hexInput.startsWith('#')) {
+                        hexInput = hexInput.substring(1);
+                      }
+                      if (hexInput.length == 6 || hexInput.length == 8) {
+                        try {
+                          final hex = hexInput.length == 6
+                              ? 'FF' + hexInput
+                              : hexInput;
+                          final color = Color(int.parse(hex, radix: 16));
+                          setDialogState(() {
+                            previewColor = color;
+                          });
+                        } catch (e) {
+                          // ignore
+                        }
+                      }
+                    },
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(null),
+                  child: const Text('取消'),
+                ),
+                ElevatedButton(
+                  onPressed: () {
+                    Navigator.of(ctx).pop(previewColor);
+                  },
+                  child: const Text('确定'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 }
