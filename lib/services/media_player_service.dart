@@ -18,6 +18,13 @@ class MediaPlayerService extends ChangeNotifier {
   Player get player => _player;
 
   MediaPlayerService() {
+    if (_player.platform is NativePlayer) {
+      final np = _player.platform as NativePlayer;
+      np.setProperty('hr-seek', 'yes');
+      np.setProperty('hr-seek-framedrop', 'no');
+      np.setProperty('hwdec', 'no'); // Disable hardware decoding
+    }
+
     _player.stream.playing.listen((playing) {
       _isPlaying = playing;
       notifyListeners();

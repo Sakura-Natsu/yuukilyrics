@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
+import '../services/ffmpeg_service.dart';
+import '../services/font_service.dart';
 import '../widgets/timeline_waveform.dart';
 import '../widgets/lyrics_editor.dart';
 import '../widgets/toolbar_area.dart';
@@ -11,8 +13,11 @@ import '../services/lyrics_state_service.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'dart:io';
-import '../widgets/ass_export_dialog.dart';
+import 'dart:convert';
+import 'dart:typed_data';
+import 'ass_export_screen.dart';
 import '../services/ass_exporter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class MainScreen extends StatefulWidget {
   const MainScreen({super.key});
@@ -28,6 +33,8 @@ class _MainScreenState extends State<MainScreen> {
   WaveformData? _waveformData;
   bool _isLoadingMedia = false;
   String? _mediaFilePath;
+
+  int _selectedPageIndex = 0;
 
   @override
   void initState() {
@@ -110,6 +117,43 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
+  Future<Map<String, String>?> _showMobileExportDialog(String defaultFilename, String extension) async {
+    final TextEditingController filenameController = TextEditingController(text: defaultFilename);
+    return showDialog<Map<String, String>>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: Text('导出文件 ($extension)'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: filenameController,
+                decoration: const InputDecoration(
+                  labelText: '文件名',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, {'action': 'share', 'filename': filenameController.text}),
+              child: const Text('分享'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, {'action': 'export', 'filename': filenameController.text}),
+              child: const Text('导出到设备'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   Future<void> _exportLrc() async {
     final lrcText = _lyricsState.rawText;
     if (lrcText.trim().isEmpty) {
@@ -132,33 +176,47 @@ class _MainScreenState extends State<MainScreen> {
 
     try {
       if (Platform.isAndroid || Platform.isIOS) {
-        // Mobile: Write to a temp file and call system sharing
-        final tempDir = await getTemporaryDirectory();
-        final tempFile = File('${tempDir.path}/$filename.txt');
-        await tempFile.writeAsString(lrcText);
+        final result = await _showMobileExportDialog(filename, '.txt');
+        if (result == null) return;
+        filename = result['filename'] ?? filename;
+        final action = result['action'];
 
-        await SharePlus.instance.share(
-          ShareParams(
-            files: [XFile(tempFile.path)],
-            subject: '导出歌词: $filename.txt',
-          ),
-        );
-      } else {
-        // PC / Desktop: Save As Dialog
-        final String? outputPath = await FilePicker.saveFile(
-          dialogTitle: '选择保存歌词文件的路径',
-          fileName: '$filename.txt',
-        );
+        if (action == 'share') {
+          final tempDir = await getTemporaryDirectory();
+          final tempFile = File('${tempDir.path}/$filename.txt');
+          await tempFile.writeAsString(lrcText);
 
-        if (outputPath != null) {
+          await SharePlus.instance.share(
+            ShareParams(
+              files: [XFile(tempFile.path)],
+              subject: '导出歌词: $filename.txt',
+            ),
+          );
+          return;
+        }
+      }
+
+      Uint8List? fileBytes;
+      if (Platform.isAndroid || Platform.isIOS) {
+        fileBytes = Uint8List.fromList(utf8.encode(lrcText));
+      }
+
+      final String? outputPath = await FilePicker.saveFile(
+        dialogTitle: '选择保存歌词文件的路径',
+        fileName: '$filename.txt',
+        bytes: fileBytes,
+      );
+
+      if (outputPath != null) {
+        if (!Platform.isAndroid && !Platform.isIOS) {
           final file = File(outputPath);
           await file.writeAsString(lrcText);
+        }
 
-          if (mounted) {
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(SnackBar(content: Text('已成功导出至：$outputPath')));
-          }
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('已成功导出至：$outputPath')));
         }
       }
     } catch (e) {
@@ -170,20 +228,7 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
-  Future<void> _exportAss() async {
-    if (_lyricsState.document == null || _lyricsState.document!.lines.isEmpty) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('歌词内容为空，无法导出。')));
-      return;
-    }
-
-    final settings = await showDialog<AssExportSettings>(
-      context: context,
-      builder: (context) => const AssExportDialog(),
-    );
-    if (settings == null) return; // User cancelled
-
+  Future<void> _onExport(AssExportSettings settings) async {
     String filename = 'karaoke';
     if (_mediaFilePath != null) {
       filename = _mediaFilePath!.split(RegExp(r'[/\\]')).last;
@@ -193,53 +238,365 @@ class _MainScreenState extends State<MainScreen> {
       }
     }
 
-    try {
+          try {
+            final assContent = await AssExporter.generateAss(_lyricsState.document!, settings);
+
       if (Platform.isAndroid || Platform.isIOS) {
-        final tempDir = await getTemporaryDirectory();
-        final tempFile = File('${tempDir.path}/$filename.ass');
-        await AssExporter.export(
-          tempFile.path,
-          _lyricsState.document!,
-          settings,
-        );
+        final result = await _showMobileExportDialog(filename, '.ass');
+        if (result == null) return;
+        filename = result['filename'] ?? filename;
+        final action = result['action'];
 
-        await SharePlus.instance.share(
-          ShareParams(
-            files: [XFile(tempFile.path)],
-            subject: '导出字幕: $filename.ass',
-          ),
-        );
-      } else {
-        final String? outputPath = await FilePicker.saveFile(
-          dialogTitle: '选择保存 ASS 字幕的路径',
-          fileName: '$filename.ass',
-        );
+        if (action == 'share') {
+          final tempDir = await getTemporaryDirectory();
+          final tempFile = File('${tempDir.path}/$filename.ass');
+          await tempFile.writeAsString(assContent);
 
-        if (outputPath != null) {
-          await AssExporter.export(
-            outputPath,
-            _lyricsState.document!,
-            settings,
+          await SharePlus.instance.share(
+            ShareParams(
+              files: [XFile(tempFile.path)],
+              subject: '导出字幕: $filename.ass',
+            ),
           );
-          if (mounted) {
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(SnackBar(content: Text('已成功导出高级ASS至：$outputPath')));
-          }
+          return;
+        }
+      }
+
+      Uint8List? fileBytes;
+      if (Platform.isAndroid || Platform.isIOS) {
+        fileBytes = Uint8List.fromList(utf8.encode(assContent));
+      }
+
+      final String? outputPath = await FilePicker.saveFile(
+        dialogTitle: '选择保存 ASS 字幕的路径',
+        fileName: '$filename.ass',
+        bytes: fileBytes,
+      );
+
+      if (outputPath != null) {
+        if (!Platform.isAndroid && !Platform.isIOS) {
+          final file = File(outputPath);
+          await file.writeAsString(assContent);
+        }
+        
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('已成功导出高级ASS至：$outputPath')));
         }
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('ASS 导出失败：$e')));
-      }
-    }
+            if (mounted) {
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(SnackBar(content: Text('导出失败: $e')));
+            }
+          }
+          }
+
+  Future<void> _onExportVideo(AssExportSettings settings) async {
+          if (_mediaFilePath == null) return;
+          
+          String filename = 'karaoke';
+          filename = _mediaFilePath!.split(RegExp(r'[/\\]')).last;
+          final lastDotIdx = filename.lastIndexOf('.');
+          if (lastDotIdx != -1) {
+            filename = filename.substring(0, lastDotIdx);
+          }
+          filename += '_hardsub';
+
+          String? outputPath;
+          if (Platform.isAndroid || Platform.isIOS) {
+            final tempDir = await getTemporaryDirectory();
+            outputPath = '${tempDir.path}/$filename.mp4';
+          } else {
+            outputPath = await FilePicker.saveFile(
+              dialogTitle: '选择保存视频的路径',
+              fileName: '$filename.mp4',
+              type: FileType.video,
+            );
+          }
+
+          if (outputPath == null) return;
+
+          ValueNotifier<double> progressNotifier = ValueNotifier(0.0);
+          bool isCancelled = false;
+          final ffmpegService = FfmpegService();
+          final fontService = FontService();
+
+          showDialog(
+            context: context,
+            barrierDismissible: false,
+            builder: (ctx) => AlertDialog(
+              title: const Text('正在压制视频...'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('正在使用 FFmpeg 进行硬字幕压制，请耐心等待。'),
+                  const SizedBox(height: 16),
+                  ValueListenableBuilder<double>(
+                    valueListenable: progressNotifier,
+                    builder: (context, value, child) {
+                      return Column(
+                        children: [
+                          LinearProgressIndicator(value: value),
+                          const SizedBox(height: 8),
+                          Text('${(value * 100).toStringAsFixed(1)}%'),
+                        ],
+                      );
+                    },
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () {
+                    isCancelled = true;
+                    ffmpegService.cancelExport();
+                    Navigator.of(ctx).pop();
+                  },
+                  child: const Text('取消'),
+                ),
+              ],
+            ),
+          );
+
+          try {
+            // Generate ASS
+            final assContent = await AssExporter.generateAss(_lyricsState.document!, settings);
+            final tempDir = await getTemporaryDirectory();
+            final tempAssFile = File('${tempDir.path}/temp_export.ass');
+            await tempAssFile.writeAsString(assContent);
+
+            // Sandbox Font
+            String exportFontName = settings.fontName;
+            if (settings.customFontPath != null) {
+              try {
+                 exportFontName = await fontService.processAndSandboxFont(settings.customFontPath!);
+              } catch (e) {
+                 print('Failed to process custom font: $e');
+              }
+            }
+            final sandboxDir = await fontService.getSandboxFontsDir();
+
+            await ffmpegService.exportVideo(
+              videoPath: _mediaFilePath!,
+              assPath: tempAssFile.path,
+              fontName: exportFontName,
+              fontSandboxDir: sandboxDir,
+              outputPath: outputPath,
+              useHwAccel: true,
+              padVideo: false,
+              onProgress: (p) {
+                if (!isCancelled) progressNotifier.value = p;
+              },
+            );
+
+            if (!isCancelled && mounted) {
+              Navigator.of(context).pop(); // close dialog
+              
+              if (Platform.isAndroid || Platform.isIOS) {
+                await SharePlus.instance.share(
+                  ShareParams(
+                    files: [XFile(outputPath)],
+                    subject: '导出视频: $filename.mp4',
+                  ),
+                );
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('已成功导出视频至：$outputPath')),
+                );
+              }
+            }
+          } catch (e) {
+            if (mounted) {
+              if (Navigator.canPop(context)) Navigator.of(context).pop();
+              showDialog(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('压制失败'),
+                  content: SingleChildScrollView(child: SelectableText(e.toString())),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: const Text('确定'),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+  }
+
+  void _showFilesBottomSheet() {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.audio_file),
+                title: const Text('打开媒体 (Open Media)'),
+                subtitle: const Text('导入你要编辑的音频或视频文件'),
+                enabled: !_isLoadingMedia,
+                onTap: () {
+                  Navigator.pop(ctx);
+                  if (!_isLoadingMedia) _openMedia();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.description),
+                title: const Text('打开歌词 (Open LRC)'),
+                subtitle: const Text('导入外部 LRC 歌词文件进行编辑'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _openLrc();
+                },
+              ),
+              const Divider(),
+              ListTile(
+                leading: const Icon(Icons.note),
+                title: const Text('导出 LRC 歌词'),
+                subtitle: const Text('将当前时间轴导出为标准 LRC 格式'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _exportLrc();
+                },
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _showAboutDialog(BuildContext context) {
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 16),
+              const Text(
+                'yuukilyrics',
+                style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                '© 2026 asuharayuuki\nLicensed under the GNU General Public License v3.0',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12, color: Colors.white70),
+              ),
+              const SizedBox(height: 24),
+              TextButton.icon(
+                onPressed: () async {
+                  final url = Uri.parse('https://space.bilibili.com/53133362');
+                  if (await canLaunchUrl(url)) {
+                    await launchUrl(url, mode: LaunchMode.externalApplication);
+                  }
+                },
+                icon: const Icon(Icons.live_tv),
+                label: const Text('bilibili'),
+              ),
+              TextButton.icon(
+                onPressed: () async {
+                  final url = Uri.parse(
+                    'https://github.com/asuharayuuki/yuukilyrics',
+                  );
+                  if (await canLaunchUrl(url)) {
+                    await launchUrl(url, mode: LaunchMode.externalApplication);
+                  }
+                },
+                icon: const Icon(Icons.code),
+                label: const Text('GitHub'),
+              ),
+              TextButton.icon(
+                onPressed: () {
+                  showLicensePage(context: context);
+                },
+                icon: const Icon(Icons.description),
+                label: const Text('Licenses'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Close'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildDrawer(BuildContext context) {
+    return NavigationDrawer(
+      selectedIndex: _selectedPageIndex,
+      onDestinationSelected: (int index) {
+        if (index == 2) {
+          Navigator.pop(context); // close drawer
+          _showAboutDialog(context);
+        } else {
+          setState(() {
+            _selectedPageIndex = index;
+          });
+          Navigator.pop(context); // close drawer
+        }
+      },
+      children: const [
+        Padding(
+          padding: EdgeInsets.fromLTRB(28, 24, 28, 16),
+          child: Text(
+            'yuukilyrics',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+        ),
+        NavigationDrawerDestination(
+          icon: Icon(Icons.timer),
+          label: Text('Timing'),
+        ),
+        NavigationDrawerDestination(
+          icon: Icon(Icons.movie_creation),
+          label: Text('ASS Studio'),
+        ),
+        Divider(),
+        NavigationDrawerDestination(
+          icon: Icon(Icons.info_outline),
+          label: Text('About'),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    return IndexedStack(
+      index: _selectedPageIndex,
+      children: [
+        _buildTimingScreen(context),
+        AssExportScreen(
+          drawer: _buildDrawer(context),
+          mediaFilePath: _mediaFilePath,
+          document: _lyricsState.document,
+          onExport: _onExport,
+          onExportVideo: _onExportVideo,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTimingScreen(BuildContext context) {
     return Scaffold(
+      drawer: _buildDrawer(context),
       appBar: AppBar(
         title: const Text(
           'yuukilyrics',
@@ -255,50 +612,11 @@ class _MainScreenState extends State<MainScreen> {
                 height: 16,
                 child: CircularProgressIndicator(strokeWidth: 2),
               ),
-            )
-          else
-            IconButton(
-              tooltip: 'Open Media',
-              onPressed: _openMedia,
-              icon: const Icon(Icons.music_note),
             ),
           IconButton(
-            tooltip: 'Open LRC',
-            onPressed: _openLrc,
-            icon: const Icon(Icons.description),
-          ),
-          PopupMenuButton<String>(
-            tooltip: '导出...',
-            icon: Icon(
-              Platform.isAndroid || Platform.isIOS
-                  ? Icons.share
-                  : Icons.save_alt,
-            ),
-            onSelected: (value) {
-              if (value == 'txt') {
-                _exportLrc();
-              } else if (value == 'ass') {
-                _exportAss();
-              }
-            },
-            itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-              const PopupMenuItem<String>(
-                value: 'txt',
-                child: ListTile(
-                  leading: Icon(Icons.text_snippet),
-                  title: Text('导出 LRC 文本'),
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-              const PopupMenuItem<String>(
-                value: 'ass',
-                child: ListTile(
-                  leading: Icon(Icons.subtitles),
-                  title: Text('导出高级 ASS 字幕'),
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-            ],
+            tooltip: 'Files',
+            icon: const Icon(Icons.file_open),
+            onPressed: _showFilesBottomSheet,
           ),
           const SizedBox(width: 8),
           IconButton(

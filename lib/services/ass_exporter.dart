@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../models/lyric_ast.dart';
-import '../widgets/ass_export_dialog.dart';
+import '../screens/ass_export_screen.dart';
 
 class AssLineData {
   final LyricLine astLine;
@@ -10,6 +10,8 @@ class AssLineData {
   final double width;
   final Duration startTime;
   final Duration endTime;
+  final Map<LyricNode, Duration> nodeStartTimes;
+  final Map<LyricNode, Duration> nodeEndTimes;
 
   AssLineData({
     required this.astLine,
@@ -18,6 +20,8 @@ class AssLineData {
     required this.width,
     required this.startTime,
     required this.endTime,
+    required this.nodeStartTimes,
+    required this.nodeEndTimes,
   });
 }
 
@@ -35,13 +39,33 @@ class AssExporter {
   static const int playResX = 1920;
   static const int playResY = 1080;
 
-  static Future<void> export(
-    String outputPath,
+  static Future<String> generateAss(
     LyricDocument doc,
     AssExportSettings settings,
   ) async {
     final sb = StringBuffer();
     _writeHeader(sb, settings);
+
+    // Pre-calculate line singer mapping
+    Map<LyricLine, int> lineSingerMap = {};
+    int? currentSingerIdx;
+    
+    // Sort singer colors by prefix length descending
+    List<SingerColorInfo> sortedSingers = List.from(settings.singerColors);
+    sortedSingers.sort((a, b) => b.prefix.length.compareTo(a.prefix.length));
+    
+    for (var line in doc.lines) {
+      String plainText = _getPlainText(line);
+      for (int i = 0; i < sortedSingers.length; i++) {
+        if (plainText.startsWith(sortedSingers[i].prefix)) {
+          currentSingerIdx = settings.singerColors.indexOf(sortedSingers[i]);
+          break;
+        }
+      }
+      if (currentSingerIdx != null) {
+        lineSingerMap[line] = currentSingerIdx;
+      }
+    }
 
     final blocks = _groupLinesIntoBlocks(doc, settings);
 
@@ -69,7 +93,7 @@ class AssExporter {
         }
       }
 
-      _writeBlock(sb, block, settings, yEndTimes, lastInterludeEnd);
+      _writeBlock(sb, block, settings, yEndTimes, lastInterludeEnd, lineSingerMap);
 
       if (block.lines.isNotEmpty) {
         Duration maxEnd = Duration.zero;
@@ -80,8 +104,19 @@ class AssExporter {
       }
     }
 
-    final file = File(outputPath);
-    await file.writeAsString(sb.toString());
+    return sb.toString();
+  }
+
+  static String _getPlainText(LyricLine line) {
+    final sb = StringBuffer();
+    for (var node in line.nodes) {
+      if (node is LyricText) {
+        sb.write(node.text);
+      } else if (node is LyricRuby) {
+        sb.write(node.baseText);
+      }
+    }
+    return sb.toString();
   }
 
   static void _writeHeader(StringBuffer sb, AssExportSettings settings) {
@@ -95,10 +130,11 @@ class AssExporter {
 
     String c = _colorToAss(settings.primaryColor);
     int fs = settings.fontSize;
+    String fn = settings.fontName;
 
-    int outW = (fs * 7 / 75).round();
+    int outW = settings.outlineWidth;
     int rubyFs = (fs * 36 / 75).round();
-    int rubyOut = (fs * 5 / 75).round();
+    int rubyOut = (settings.outlineWidth * 5 / 7).round();
 
     int spacing = (fs * 12 / 75).round();
     int rubySpacing = (rubyFs * 12 / 75).round();
@@ -108,19 +144,19 @@ class AssExporter {
       'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
     );
     sb.writeln(
-      'Style: DefaultUnsung,Kosugi Maru,$fs,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,$spacing,0,1,$outW,0,5,0,0,0,1',
+      'Style: DefaultUnsung,$fn,$fs,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,$spacing,0,1,$outW,0,5,0,0,0,1',
     );
     sb.writeln(
-      'Style: DefaultSung,Kosugi Maru,$fs,$c,&H00FFFFFF,&H00FFFFFF,&H80000000,-1,0,0,0,100,100,$spacing,0,1,$outW,0,5,0,0,0,1',
+      'Style: DefaultSung,$fn,$fs,$c,&H00FFFFFF,&H00FFFFFF,&H80000000,-1,0,0,0,100,100,$spacing,0,1,$outW,0,5,0,0,0,1',
     );
     sb.writeln(
-      'Style: RubyUnsung,Kosugi Maru,$rubyFs,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,$rubySpacing,0,1,$rubyOut,0,5,0,0,0,1',
+      'Style: RubyUnsung,$fn,$rubyFs,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,$rubySpacing,0,1,$rubyOut,0,5,0,0,0,1',
     );
     sb.writeln(
-      'Style: RubySung,Kosugi Maru,$rubyFs,$c,&H00FFFFFF,&H00FFFFFF,&H80000000,-1,0,0,0,100,100,$rubySpacing,0,1,$rubyOut,0,5,0,0,0,1',
+      'Style: RubySung,$fn,$rubyFs,$c,&H00FFFFFF,&H00FFFFFF,&H80000000,-1,0,0,0,100,100,$rubySpacing,0,1,$rubyOut,0,5,0,0,0,1',
     );
     sb.writeln(
-      'Style: Interlude,Kosugi Maru,$fs,$c,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,$spacing,0,1,$outW,0,5,0,0,0,1',
+      'Style: Interlude,$fn,$fs,$c,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,$spacing,0,1,$outW,0,5,0,0,0,1',
     );
 
     sb.writeln('');
@@ -243,13 +279,29 @@ class AssExporter {
     return fallback;
   }
 
+  static double _getRubyNodeWidth(LyricRuby node, double fs, double spacing) {
+    double baseW = _getCharWidth(node.baseText, fs, spacing);
+    
+    double rubyFs = fs * 36 / 75;
+    double rubySpacing = (rubyFs * 12 / 75).roundToDouble();
+    double rubyW = 0;
+    
+    for (var rNode in node.rubyNodes) {
+      if (rNode is LyricText && rNode.text != '＋') {
+        rubyW += _getCharWidth(rNode.text, rubyFs, rubySpacing);
+      }
+    }
+    
+    return baseW > rubyW ? baseW : rubyW;
+  }
+
   static double _getLineWidth(LyricLine line, double fs, double spacing) {
     double w = 0;
     for (var node in line.nodes) {
       if (node is LyricText) {
         w += _getCharWidth(node.text, fs, spacing);
       } else if (node is LyricRuby) {
-        w += _getCharWidth(node.baseText, fs, spacing);
+        w += _getRubyNodeWidth(node, fs, spacing);
       }
     }
     return w;
@@ -284,9 +336,69 @@ class AssExporter {
       final startTime = _getLineStartTime(line);
       final endTime = _getLineEndTime(line, startTime);
 
-      final double maxLineW = 1600;
+      final double maxLineW = 1800;
       double lineSpacingVal = (fs * 12 / 75).roundToDouble();
       double width = _getLineWidth(line, fs, lineSpacingVal);
+
+      Map<LyricNode, Duration> nodeStartTimes = {};
+      Map<LyricNode, Duration> nodeEndTimes = {};
+      
+      List<dynamic> timeElements = [];
+      for (int i = 0; i < line.nodes.length; i++) {
+        var node = line.nodes[i];
+        if (node is LyricTimeTag && node.time.isNotEmpty) {
+          timeElements.add(_parseTime(node.time));
+        } else if (node is LyricRuby) {
+          for (var rNode in node.rubyNodes) {
+            if (rNode is LyricTimeTag && rNode.time.isNotEmpty) {
+              timeElements.add(_parseTime(rNode.time));
+            }
+          }
+          double w = _getRubyNodeWidth(node, fs, lineSpacingVal);
+          timeElements.add(_Atom(node, null, w, Duration.zero, Duration.zero, 10, 0));
+        } else if (node is LyricText) {
+          double w = _getCharWidth(node.text, fs, lineSpacingVal);
+          timeElements.add(_Atom(node, null, w, Duration.zero, Duration.zero, 10, 0));
+        }
+      }
+
+      Duration chunkTime = startTime;
+      List<_Atom> currentChunk = [];
+      for (var el in timeElements) {
+        if (el is Duration) {
+          if (currentChunk.isNotEmpty) {
+            int totalMs = (el - chunkTime).inMilliseconds;
+            if (totalMs < 0) totalMs = 0;
+            double totalW = 0;
+            for (var a in currentChunk) totalW += a.width;
+            
+            for (var a in currentChunk) {
+              int ms = 0;
+              if (totalW > 0) ms = (totalMs * (a.width / totalW)).round();
+              nodeStartTimes[a.originalNode] = chunkTime;
+              chunkTime += Duration(milliseconds: ms);
+              nodeEndTimes[a.originalNode] = chunkTime;
+            }
+            currentChunk.clear();
+          }
+          chunkTime = el;
+        } else if (el is _Atom) {
+          currentChunk.add(el);
+        }
+      }
+      if (currentChunk.isNotEmpty) {
+        int totalMs = (endTime - chunkTime).inMilliseconds;
+        if (totalMs < 0) totalMs = 0;
+        double totalW = 0;
+        for (var a in currentChunk) totalW += a.width;
+        for (var a in currentChunk) {
+          int ms = 0;
+          if (totalW > 0) ms = (totalMs * (a.width / totalW)).round();
+          nodeStartTimes[a.originalNode] = chunkTime;
+          chunkTime += Duration(milliseconds: ms);
+          nodeEndTimes[a.originalNode] = chunkTime;
+        }
+      }
 
       List<List<LyricNode>> rows = [];
       List<double> rowWidths = [];
@@ -295,70 +407,21 @@ class AssExporter {
         rows.add(line.nodes);
         rowWidths.add(width);
       } else {
-        List<_Atom> atoms = [];
-        Duration currentTagTime = startTime;
-        double currentAccW = 0;
-
+        List<dynamic> elements = [];
         for (int i = 0; i < line.nodes.length; i++) {
           var node = line.nodes[i];
           if (node is LyricTimeTag && node.time.isNotEmpty) {
-            currentTagTime = _parseTime(node.time);
-            atoms.add(
-              _Atom(
-                node,
-                null,
-                0,
-                currentTagTime,
-                currentTagTime,
-                0,
-                currentAccW,
-              ),
-            );
-          } else if (node is LyricTimeTag) {
-            atoms.add(
-              _Atom(
-                node,
-                null,
-                0,
-                currentTagTime,
-                currentTagTime,
-                0,
-                currentAccW,
-              ),
-            );
+            elements.add(_parseTime(node.time));
           } else if (node is LyricRuby) {
-            Duration nextTagTime = _findNextTimeTagAcrossRows(
-              [line.nodes],
-              0,
-              i + 1,
-              endTime,
-            );
-            double w = _getCharWidth(node.baseText, fs, lineSpacingVal);
-            currentAccW += w;
-            atoms.add(
-              _Atom(
-                node,
-                null,
-                w,
-                currentTagTime,
-                nextTagTime,
-                10,
-                currentAccW,
-              ),
-            );
+            for (var rNode in node.rubyNodes) {
+              if (rNode is LyricTimeTag && rNode.time.isNotEmpty) {
+                elements.add(_parseTime(rNode.time));
+              }
+            }
+            double w = _getRubyNodeWidth(node, fs, lineSpacingVal);
+            elements.add(_Atom(node, null, w, Duration.zero, Duration.zero, 10, 0));
           } else if (node is LyricText) {
-            Duration nextTagTime = _findNextTimeTagAcrossRows(
-              [line.nodes],
-              0,
-              i + 1,
-              endTime,
-            );
             String text = node.text;
-            double totalTextW = _getCharWidth(text, fs, lineSpacingVal);
-            int totalMs = (nextTagTime - currentTagTime).inMilliseconds;
-
-            double accumulatedTextW = 0;
-
             List<String> clusters = [];
             for (int c = 0; c < text.length; c++) {
               String char = text[c];
@@ -368,38 +431,89 @@ class AssExporter {
                 clusters.add(char);
               }
             }
-
             for (int c = 0; c < clusters.length; c++) {
               String cluster = clusters[c];
               double w = _getCharWidth(cluster, fs, lineSpacingVal);
-              int ms = 0;
-              if (totalTextW > 0)
-                ms = (totalMs * (accumulatedTextW / totalTextW)).round();
-              Duration interpolatedTime =
-                  currentTagTime + Duration(milliseconds: ms);
-
-              currentAccW += w;
-              accumulatedTextW += w;
-
               int cost = 20;
               if (c == clusters.length - 1)
                 cost = 10;
               else if (cluster.endsWith(' ') || cluster.endsWith('　'))
                 cost = 0;
-
-              atoms.add(
-                _Atom(
-                  node,
-                  cluster,
-                  w,
-                  interpolatedTime,
-                  nextTagTime,
-                  cost,
-                  currentAccW,
-                ),
-              );
+              
+              elements.add(_Atom(node, cluster, w, Duration.zero, Duration.zero, cost, 0));
             }
           }
+        }
+
+        List<_Atom> atoms = [];
+        Duration currentTagTime = startTime;
+        double currentAccW = 0;
+        List<_Atom> currentChunkAtoms = [];
+        
+        for (var el in elements) {
+          if (el is Duration) {
+            if (currentChunkAtoms.isNotEmpty) {
+              Duration endTagTime = el;
+              int totalMs = (endTagTime - currentTagTime).inMilliseconds;
+              if (totalMs < 0) totalMs = 0;
+              
+              double chunkTotalW = 0;
+              for (var a in currentChunkAtoms) chunkTotalW += a.width;
+              
+              for (var a in currentChunkAtoms) {
+                int ms = 0;
+                if (chunkTotalW > 0) {
+                  ms = (totalMs * (a.width / chunkTotalW)).round();
+                }
+                Duration start = currentTagTime;
+                currentTagTime += Duration(milliseconds: ms);
+                
+                currentAccW += a.width;
+                atoms.add(_Atom(
+                  a.originalNode,
+                  a.textChar,
+                  a.width,
+                  start,
+                  currentTagTime,
+                  a.cost,
+                  currentAccW,
+                ));
+              }
+              currentChunkAtoms.clear();
+            }
+            currentTagTime = el;
+          } else if (el is _Atom) {
+            currentChunkAtoms.add(el);
+          }
+        }
+        
+        if (currentChunkAtoms.isNotEmpty) {
+            Duration endTagTime = endTime;
+            int totalMs = (endTagTime - currentTagTime).inMilliseconds;
+            if (totalMs < 0) totalMs = 0;
+            
+            double chunkTotalW = 0;
+            for (var a in currentChunkAtoms) chunkTotalW += a.width;
+            
+            for (var a in currentChunkAtoms) {
+              int ms = 0;
+              if (chunkTotalW > 0) {
+                ms = (totalMs * (a.width / chunkTotalW)).round();
+              }
+              Duration start = currentTagTime;
+              currentTagTime += Duration(milliseconds: ms);
+              
+              currentAccW += a.width;
+              atoms.add(_Atom(
+                a.originalNode,
+                a.textChar,
+                a.width,
+                start,
+                currentTagTime,
+                a.cost,
+                currentAccW,
+              ));
+            }
         }
 
         List<List<_Atom>> rowAtoms = [];
@@ -462,8 +576,6 @@ class AssExporter {
         for (int r = 0; r < rowAtoms.length; r++) {
           var rAtoms = rowAtoms[r];
           List<LyricNode> row = [];
-          String currentText = '';
-
           if (r > 0 && rAtoms.isNotEmpty && rAtoms[0].textChar != null) {
             row.add(LyricTimeTag(time: _formatTime(rAtoms[0].activeTime)));
           } else if (r > 0 &&
@@ -475,17 +587,13 @@ class AssExporter {
           for (int i = 0; i < rAtoms.length; i++) {
             var atom = rAtoms[i];
             if (atom.textChar != null) {
-              currentText += atom.textChar!;
+              var newTextNode = LyricText(atom.textChar!);
+              row.add(newTextNode);
+              nodeStartTimes[newTextNode] = atom.activeTime;
+              nodeEndTimes[newTextNode] = atom.nextTime;
             } else {
-              if (currentText.isNotEmpty) {
-                row.add(LyricText(currentText));
-                currentText = '';
-              }
               row.add(atom.originalNode);
             }
-          }
-          if (currentText.isNotEmpty) {
-            row.add(LyricText(currentText));
           }
 
           rows.add(row);
@@ -505,11 +613,16 @@ class AssExporter {
         width: width,
         startTime: startTime,
         endTime: endTime,
+        nodeStartTimes: nodeStartTimes,
+        nodeEndTimes: nodeEndTimes,
       );
 
       if (currentBlock.isNotEmpty) {
         Duration gap = startTime - currentBlock.last.endTime;
-        if (gap.inMilliseconds >= settings.interludeThresholdSeconds * 1000) {
+        int threshold = settings.pagingMode == AssPagingMode.auto2Lines
+            ? 4000
+            : settings.interludeThresholdSeconds * 1000;
+        if (gap.inMilliseconds >= threshold) {
           blocks.add(AssBlock(List.from(currentBlock)));
           currentBlock.clear();
         }
@@ -539,12 +652,13 @@ class AssExporter {
     AssExportSettings settings,
     Map<int, Duration> yEndTimes,
     Duration lastInterludeEnd,
+    Map<LyricLine, int> lineSingerMap,
   ) {
     if (block.lines.isEmpty) return;
 
     final double centerX = playResX / 2;
     final double maxW = block.maxWidth;
-    final double visualGap = settings.fontSize * 4.0;
+    final double visualGap = settings.fontSize * settings.visualGapMultiplier;
     final double boxLeft = centerX - maxW / 2 - visualGap / 2;
     final double boxRight = centerX + maxW / 2 + visualGap / 2;
 
@@ -558,8 +672,15 @@ class AssExporter {
 
     final double yLast = playResY - 50.0 - fs * 0.8;
     double startY = yLast - ((totalRows - 1) * lineSpacing);
+
     if (settings.pagingMode == AssPagingMode.auto2Lines && totalRows == 1) {
-      startY = yLast - lineSpacing;
+      Duration expectedDisplayStart = block.lines.first.startTime - const Duration(milliseconds: 3000);
+      int roundedYLast = yLast.round();
+      if (yEndTimes.containsKey(roundedYLast)) {
+        if (expectedDisplayStart < yEndTimes[roundedYLast]!) {
+          startY = yLast - lineSpacing;
+        }
+      }
     }
 
     // Countdown logic
@@ -585,7 +706,8 @@ class AssExporter {
       if (firstSingStart - preludeStart >= const Duration(milliseconds: 1500)) {
         hasCountdown = true;
         double iconX = boxLeft;
-        if (settings.pagingMode != AssPagingMode.auto2Lines && totalRows == 1) {
+        if ((settings.pagingMode != AssPagingMode.auto2Lines && totalRows == 1) ||
+            (settings.pagingMode == AssPagingMode.auto2Lines && block.lines.length == 1)) {
           iconX = centerX - block.lines.first.rowWidths.first / 2;
         }
         double rubyFs = fs * 36 / 75;
@@ -595,7 +717,7 @@ class AssExporter {
 
         double spacing = (fs * 12 / 75).roundToDouble();
         iconX += (fs - iconFs) / 2;
-        double outW = (fs * 7 / 75).roundToDouble();
+        double outW = settings.outlineWidth.toDouble();
         double dotW = _getCharWidth('●', iconFs, spacing);
         double totalW = dotW * 3;
 
@@ -607,19 +729,33 @@ class AssExporter {
         double clipBottom = iconY + iconFs;
         double cLeft = iconX - outW * 4.0;
 
+        double cRight = iconX + totalW + outW * 4.0;
+        
+        String clipInit =
+            '\\clip(${iconX.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${iconX.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
         String clipStart =
             '\\clip(${cLeft.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${iconX.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
         String clipEnd =
             '\\clip(${cLeft.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${(iconX + totalW).toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
+        String clipFinal =
+            '\\clip(${cLeft.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${cRight.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
+
+        String rClipInit =
+            '\\clip(${cLeft.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${cRight.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
+        String rClipStart =
+            '\\clip(${iconX.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${cRight.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
+        String rClipEnd =
+            '\\clip(${(iconX + totalW).toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${cRight.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
+        String rClipFinal = '\\clip(0,0,0,0)';
 
         // 1. Unsung Layer (White text, Black outline)
         sb.writeln(
-          'Dialogue: 0,${_formatTime(preludeStart)},${_formatTime(firstSingStart)},DefaultUnsung,,0,0,0,,{\\fs${iconFs.toInt()}\\an4\\pos(${iconX.toStringAsFixed(1)},${iconY.toStringAsFixed(1)})}●●●',
+          'Dialogue: 0,${_formatTime(preludeStart)},${_formatTime(firstSingStart)},DefaultUnsung,,0,0,0,,{\\fs${iconFs.toInt()}\\an4\\pos(${iconX.toStringAsFixed(1)},${iconY.toStringAsFixed(1)})$rClipInit\\t($tStart,${tStart + 1},$rClipStart)\\t(${tStart + 1},$tEnd,$rClipEnd)\\t($tEnd,${tEnd + 1},$rClipFinal)}●●●',
         );
 
         // 2. Sung Layer (Theme text, White outline)
         sb.writeln(
-          'Dialogue: 0,${_formatTime(preludeStart)},${_formatTime(firstSingStart)},DefaultSung,,0,0,0,,{\\fs${iconFs.toInt()}\\an4\\pos(${iconX.toStringAsFixed(1)},${iconY.toStringAsFixed(1)})$clipStart\\t($tStart,$tEnd,$clipEnd)}●●●',
+          'Dialogue: 0,${_formatTime(preludeStart)},${_formatTime(firstSingStart)},DefaultSung,,0,0,0,,{\\fs${iconFs.toInt()}\\an4\\pos(${iconX.toStringAsFixed(1)},${iconY.toStringAsFixed(1)})$clipInit\\t($tStart,${tStart + 1},$clipStart)\\t(${tStart + 1},$tEnd,$clipEnd)\\t($tEnd,${tEnd + 1},$clipFinal)}●●●',
         );
       }
     }
@@ -629,25 +765,46 @@ class AssExporter {
       final lineData = block.lines[i];
       int slot = settings.pagingMode == AssPagingMode.auto2Lines ? i % 2 : i;
 
-      Duration displayStart =
-          lineData.startTime - const Duration(milliseconds: 3000);
-      if (i == 0 && preludeStart < displayStart && hasCountdown) {
-        displayStart = preludeStart;
-      }
-      Duration displayEnd =
-          lineData.endTime + const Duration(milliseconds: 200);
-
       List<double> startXs = [];
       List<double> ys = [];
+      List<Duration> displayStarts = [];
+      List<Duration> displayEnds = [];
 
       for (int r = 0; r < lineData.rows.length; r++) {
         final rowWidth = lineData.rowWidths[r];
         final y = startY + currentVisualRow * lineSpacing;
 
+        // Compute per-row start/end times from actual node timing
+        Duration rowStartTime = lineData.startTime;
+        Duration rowEndTime = lineData.endTime;
+        final rowNodes = lineData.rows[r];
+        for (var node in rowNodes) {
+          if (lineData.nodeStartTimes.containsKey(node)) {
+            rowStartTime = lineData.nodeStartTimes[node]!;
+            break;
+          }
+        }
+        for (var node in rowNodes.reversed) {
+          if (lineData.nodeEndTimes.containsKey(node)) {
+            rowEndTime = lineData.nodeEndTimes[node]!;
+            break;
+          }
+        }
+
+        Duration displayStart = rowStartTime - const Duration(milliseconds: 3000);
+        if (i == 0 && r == 0 && preludeStart < displayStart && hasCountdown) {
+          displayStart = preludeStart;
+        }
+        Duration displayEnd = rowEndTime + const Duration(milliseconds: 200);
+
         double x = centerX;
         if (settings.pagingMode == AssPagingMode.auto2Lines) {
-          if (slot == 0) x = boxLeft;
-          if (slot == 1) x = boxRight - rowWidth;
+          if (block.lines.length == 1) {
+            x = centerX - rowWidth / 2;
+          } else {
+            if (slot == 0) x = boxLeft;
+            if (slot == 1) x = boxRight - rowWidth;
+          }
         } else {
           if (block.lines.length == 2) {
             if (slot == 0) x = boxLeft;
@@ -666,6 +823,13 @@ class AssExporter {
           }
         }
 
+        // Clamp x to keep text within screen bounds
+        const double screenMargin = 30.0;
+        if (x < screenMargin) x = screenMargin;
+        if (x + rowWidth > playResX - screenMargin) {
+          x = playResX - screenMargin - rowWidth;
+        }
+
         int roundedY = y.round();
         if (yEndTimes.containsKey(roundedY) &&
             displayStart < yEndTimes[roundedY]!) {
@@ -677,10 +841,13 @@ class AssExporter {
 
         startXs.add(x);
         ys.add(y);
+        displayStarts.add(displayStart);
+        displayEnds.add(displayEnd);
         currentVisualRow++;
       }
 
-      _writeLine(sb, lineData, startXs, ys, displayStart, displayEnd, fs);
+      int? sIdx = lineSingerMap[lineData.astLine];
+      _writeLine(sb, lineData, startXs, ys, displayStarts, displayEnds, fs, settings, sIdx);
     }
   }
 
@@ -689,16 +856,18 @@ class AssExporter {
     AssLineData lineData,
     List<double> startXs,
     List<double> ys,
-    Duration displayStart,
-    Duration displayEnd,
+    List<Duration> displayStarts,
+    List<Duration> displayEnds,
     double fs,
+    AssExportSettings settings,
+    int? sIdx,
   ) {
     double rubyFs = fs * 36 / 75;
 
     double spacing = (fs * 12 / 75).roundToDouble();
     double rubySpacing = (rubyFs * 12 / 75).roundToDouble();
-    double outW = (fs * 7 / 75).roundToDouble();
-    double rubyOut = (fs * 5 / 75).roundToDouble();
+    double outW = settings.outlineWidth.toDouble();
+    double rubyOut = (settings.outlineWidth * 5 / 7).roundToDouble();
 
     Duration currentTagTime = lineData.startTime;
 
@@ -706,24 +875,25 @@ class AssExporter {
       final rowNodes = lineData.rows[r];
       double currentX = startXs[r];
       final y = ys[r];
+      final displayStart = displayStarts[r];
+      final displayEnd = displayEnds[r];
 
       for (int i = 0; i < rowNodes.length; i++) {
         var node = rowNodes[i];
         if (node is LyricTimeTag && node.time.isNotEmpty) {
           currentTagTime = _parseTime(node.time);
         } else if (node is LyricText || node is LyricRuby) {
-          Duration nextTagTime = _findNextTimeTagAcrossRows(
-            lineData.rows,
-            r,
-            i + 1,
-            lineData.endTime,
-          );
+          String unsungOutlineColor = sIdx != null ? _colorToAss(settings.singerColors[sIdx].edgeColor) : _colorToAss(settings.edgeColor);
+          String sungOutlineColor = sIdx != null ? _colorToAss(settings.singerColors[sIdx].edgeColor) : '&H96E1FF&';
+          Duration activeTime = lineData.nodeStartTimes[node] ?? currentTagTime;
+          Duration nextTagTime = lineData.nodeEndTimes[node] ?? currentTagTime;
+          currentTagTime = nextTagTime;
 
           double w = 0;
           if (node is LyricText) {
             w = _getCharWidth(node.text, fs, spacing);
           } else if (node is LyricRuby) {
-            w = _getCharWidth(node.baseText, fs, spacing);
+            w = _getRubyNodeWidth(node, fs, spacing);
           }
 
           bool isLastNode = true;
@@ -748,12 +918,38 @@ class AssExporter {
           if (node is LyricText) {
             double cx = currentX + w / 2;
             double adjustedCx = cx + spacing / 2;
+            int tStart = (activeTime - displayStart).inMilliseconds;
+            int tEnd = (nextTagTime - displayStart).inMilliseconds;
+
+            String glowUnsungTags = '\\1a&HFF&\\3a&H00&\\3c$unsungOutlineColor\\bord${(outW + 4).toStringAsFixed(1)}\\blur10\\t($tStart,$tEnd,\\3a&HFF&)';
+            String glowSungTags = '\\1a&HFF&\\3a&HFF&\\3c$sungOutlineColor\\bord${(outW + 4).toStringAsFixed(1)}\\blur10\\t($tStart,$tEnd,\\3a&H00&)';
             sb.writeln(
-              'Dialogue: 0,${_formatTime(displayStart)},${_formatTime(displayEnd)},DefaultUnsung,,0,0,0,,{\\an5\\pos(${adjustedCx.toStringAsFixed(1)},${y.toStringAsFixed(1)})}${node.text}',
+              'Dialogue: 0,${_formatTime(displayStart)},${_formatTime(displayEnd)},DefaultUnsung,,0,0,0,,{\\an5\\pos(${adjustedCx.toStringAsFixed(1)},${y.toStringAsFixed(1)})$glowUnsungTags}${node.text}',
+            );
+            sb.writeln(
+              'Dialogue: 0,${_formatTime(displayStart)},${_formatTime(displayEnd)},DefaultUnsung,,0,0,0,,{\\an5\\pos(${adjustedCx.toStringAsFixed(1)},${y.toStringAsFixed(1)})$glowSungTags}${node.text}',
             );
 
-            int tStart = (currentTagTime - displayStart).inMilliseconds;
-            int tEnd = (nextTagTime - displayStart).inMilliseconds;
+            _writeSyllableClip(
+              sb: sb,
+              rawText: node.text,
+              style: 'DefaultUnsung',
+              alignmentTag: '\\an5',
+              posX: adjustedCx,
+              posY: y,
+              x: currentX,
+              y: y,
+              w: w,
+              outW: outW,
+              tStart: tStart,
+              tEnd: tEnd,
+              displayStart: displayStart,
+              displayEnd: displayEnd,
+              fs: fs,
+              layer: 1,
+              reverseClip: true,
+            );
+
             _writeSyllableClip(
               sb: sb,
               rawText: node.text,
@@ -767,16 +963,42 @@ class AssExporter {
               outW: outW,
               tStart: tStart,
               tEnd: tEnd,
-              isLastNode: isLastNode,
               displayStart: displayStart,
               displayEnd: displayEnd,
               fs: fs,
+              layer: 1,
+            );
+            _writeSyllableClip(
+              sb: sb,
+              rawText: node.text,
+              style: 'DefaultSung',
+              alignmentTag: '\\an5',
+              posX: adjustedCx,
+              posY: y,
+              x: currentX,
+              y: y,
+              w: w,
+              outW: outW,
+              tStart: tStart,
+              tEnd: tEnd,
+              displayStart: displayStart,
+              displayEnd: displayEnd,
+              fs: fs,
+              layer: 1,
             );
           } else if (node is LyricRuby) {
             double cx = currentX + w / 2;
             double adjustedCx = cx + spacing / 2;
+            int tStart = (activeTime - displayStart).inMilliseconds;
+            int tEnd = (nextTagTime - displayStart).inMilliseconds;
+
+            String baseGlowUnsungTags = '\\1a&HFF&\\3a&H00&\\3c$unsungOutlineColor\\bord${(outW + 4).toStringAsFixed(1)}\\blur10\\t($tStart,$tEnd,\\3a&HFF&)';
+            String baseGlowSungTags = '\\1a&HFF&\\3a&HFF&\\3c$sungOutlineColor\\bord${(outW + 4).toStringAsFixed(1)}\\blur10\\t($tStart,$tEnd,\\3a&H00&)';
             sb.writeln(
-              'Dialogue: 0,${_formatTime(displayStart)},${_formatTime(displayEnd)},DefaultUnsung,,0,0,0,,{\\an5\\pos(${adjustedCx.toStringAsFixed(1)},${y.toStringAsFixed(1)})}${node.baseText}',
+              'Dialogue: 0,${_formatTime(displayStart)},${_formatTime(displayEnd)},DefaultUnsung,,0,0,0,,{\\an5\\pos(${adjustedCx.toStringAsFixed(1)},${y.toStringAsFixed(1)})$baseGlowUnsungTags}${node.baseText}',
+            );
+            sb.writeln(
+              'Dialogue: 0,${_formatTime(displayStart)},${_formatTime(displayEnd)},DefaultUnsung,,0,0,0,,{\\an5\\pos(${adjustedCx.toStringAsFixed(1)},${y.toStringAsFixed(1)})$baseGlowSungTags}${node.baseText}',
             );
 
             double rubyY = y - fs * 0.9;
@@ -790,26 +1012,34 @@ class AssExporter {
               }
             }
 
-            String scaleTag = '';
-            if (rw > w && rw > 0) {
-              double scale = (w / rw) * 100;
-              scaleTag = '\\fscx${scale.toStringAsFixed(1)}';
-            }
-
             double adjustedRubyCx = cx + rubySpacing / 2;
-            String rubyUnsungTags =
-                '{\\an5\\pos(${adjustedRubyCx.toStringAsFixed(1)},${rubyY.toStringAsFixed(1)})';
-            if (scaleTag.isNotEmpty) rubyUnsungTags += scaleTag;
-            rubyUnsungTags += '}';
+            String rubyGlowUnsungTags = '\\1a&HFF&\\3a&H00&\\3c$unsungOutlineColor\\bord${(rubyOut + 2).toStringAsFixed(1)}\\blur10\\t($tStart,$tEnd,\\3a&HFF&)';
+            String rubyGlowSungTags = '\\1a&HFF&\\3a&HFF&\\3c$sungOutlineColor\\bord${(rubyOut + 2).toStringAsFixed(1)}\\blur10\\t($tStart,$tEnd,\\3a&H00&)';
             sb.writeln(
-              'Dialogue: 0,${_formatTime(displayStart)},${_formatTime(displayEnd)},RubyUnsung,,0,0,0,,$rubyUnsungTags$rawRubyText',
+              'Dialogue: 0,${_formatTime(displayStart)},${_formatTime(displayEnd)},RubyUnsung,,0,0,0,,{\\an5\\pos(${adjustedRubyCx.toStringAsFixed(1)},${rubyY.toStringAsFixed(1)})$rubyGlowUnsungTags}$rawRubyText',
+            );
+            sb.writeln(
+              'Dialogue: 0,${_formatTime(displayStart)},${_formatTime(displayEnd)},RubyUnsung,,0,0,0,,{\\an5\\pos(${adjustedRubyCx.toStringAsFixed(1)},${rubyY.toStringAsFixed(1)})$rubyGlowSungTags}$rawRubyText',
             );
 
-            Duration rubyCurrentTime = currentTagTime;
+            Duration rubyCurrentTime = activeTime;
             double currentRubyX = cx - rw / 2;
-            if (rw > w && rw > 0) {
-              currentRubyX = cx - w / 2;
-            }
+
+            double clipTop = y - fs * 1.5;
+            double clipBottom = y + fs * 1.5;
+            double kLeft = currentX - outW * 4.0;
+            double kRight = currentX + w + outW * 4.0;
+
+            String baseSungSweep = '\\clip(${currentX.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${currentX.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
+            String baseUnsungSweep = '\\clip(${kLeft.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${kRight.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
+
+            double rClipTop = rubyY - rubyFs * 1.5;
+            double rClipBottom = rubyY + rubyFs * 1.5;
+            double rkLeft = currentRubyX - rubyOut * 4.0;
+            double rkRight = currentRubyX + rw + rubyOut * 4.0;
+
+            String rubySungSweep = '\\clip(${currentRubyX.toStringAsFixed(1)},${rClipTop.toStringAsFixed(1)},${currentRubyX.toStringAsFixed(1)},${rClipBottom.toStringAsFixed(1)})';
+            String rubyUnsungSweep = '\\clip(${rkLeft.toStringAsFixed(1)},${rClipTop.toStringAsFixed(1)},${rkRight.toStringAsFixed(1)},${rClipBottom.toStringAsFixed(1)})';
 
             double accumulatedRw = 0;
 
@@ -830,76 +1060,53 @@ class AssExporter {
                 }
                 if (!found) rNextTime = nextTagTime;
 
-                double unscaledRSyllableW = _getCharWidth(
+                double rSyllableW = _getCharWidth(
                   rNode.text,
                   rubyFs,
                   rubySpacing,
                 );
-                double rSyllableW = unscaledRSyllableW;
-                if (rw > w && rw > 0) {
-                  rSyllableW = rSyllableW * (w / rw);
-                }
 
                 int rStart = (rubyCurrentTime - displayStart).inMilliseconds;
                 int rEnd = (rNextTime - displayStart).inMilliseconds;
 
-                bool isLastRuby = true;
-                for (int k = rIdx + 1; k < node.rubyNodes.length; k++) {
-                  final kNode = node.rubyNodes[k];
-                  if (kNode is LyricText && kNode.text != '＋') {
-                    isLastRuby = false;
-                    break;
-                  }
+                double percentage = (rw > 0) ? (rSyllableW / rw) : 1.0;
+                double sliceW = w * percentage;
+                double sliceLeftX = currentX + ((rw > 0) ? w * (accumulatedRw / rw) : 0);
+                double sliceRightX = sliceLeftX + sliceW;
+
+                double rSliceLeftX = currentRubyX;
+                double rSliceRightX = currentRubyX + rSyllableW;
+
+                if (rIdx == 0) {
+                  baseSungSweep += '\\t($rStart,${rStart + 1},\\clip(${kLeft.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${sliceLeftX.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)}))';
+                  baseUnsungSweep += '\\t($rStart,${rStart + 1},\\clip(${sliceLeftX.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${kRight.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)}))';
+                  
+                  rubySungSweep += '\\t($rStart,${rStart + 1},\\clip(${rkLeft.toStringAsFixed(1)},${rClipTop.toStringAsFixed(1)},${rSliceLeftX.toStringAsFixed(1)},${rClipBottom.toStringAsFixed(1)}))';
+                  rubyUnsungSweep += '\\t($rStart,${rStart + 1},\\clip(${rSliceLeftX.toStringAsFixed(1)},${rClipTop.toStringAsFixed(1)},${rkRight.toStringAsFixed(1)},${rClipBottom.toStringAsFixed(1)}))';
                 }
 
-                _writeSyllableClip(
-                  sb: sb,
-                  rawText: rawRubyText,
-                  style: 'RubySung',
-                  alignmentTag: '\\an5',
-                  posX: adjustedRubyCx,
-                  posY: rubyY,
-                  x: currentRubyX,
-                  y: rubyY,
-                  w: rSyllableW,
-                  outW: rubyOut,
-                  tStart: rStart,
-                  tEnd: rEnd,
-                  isLastNode: isLastRuby,
-                  displayStart: displayStart,
-                  displayEnd: displayEnd,
-                  fs: fs,
-                  extraTags: scaleTag,
-                );
-
-                double percentage = (rw > 0) ? (unscaledRSyllableW / rw) : 1.0;
-                double sliceW = w * percentage;
-                double sliceX =
-                    currentX + ((rw > 0) ? w * (accumulatedRw / rw) : 0);
-
-                _writeSyllableClip(
-                  sb: sb,
-                  rawText: node.baseText,
-                  style: 'DefaultSung',
-                  alignmentTag: '\\an5',
-                  posX: adjustedCx,
-                  posY: y,
-                  x: sliceX,
-                  y: y,
-                  w: sliceW,
-                  outW: outW,
-                  tStart: rStart,
-                  tEnd: rEnd,
-                  isLastNode: isLastNode && isLastRuby,
-                  displayStart: displayStart,
-                  displayEnd: displayEnd,
-                  fs: fs,
-                );
+                baseSungSweep += '\\t(${rStart + 1},$rEnd,\\clip(${kLeft.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${sliceRightX.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)}))';
+                baseUnsungSweep += '\\t(${rStart + 1},$rEnd,\\clip(${sliceRightX.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${kRight.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)}))';
+                
+                rubySungSweep += '\\t(${rStart + 1},$rEnd,\\clip(${rkLeft.toStringAsFixed(1)},${rClipTop.toStringAsFixed(1)},${rSliceRightX.toStringAsFixed(1)},${rClipBottom.toStringAsFixed(1)}))';
+                rubyUnsungSweep += '\\t(${rStart + 1},$rEnd,\\clip(${rSliceRightX.toStringAsFixed(1)},${rClipTop.toStringAsFixed(1)},${rkRight.toStringAsFixed(1)},${rClipBottom.toStringAsFixed(1)}))';
 
                 currentRubyX += rSyllableW;
-                accumulatedRw += unscaledRSyllableW;
+                accumulatedRw += rSyllableW;
               }
             }
+
+            baseSungSweep += '\\t($tEnd,${tEnd + 1},\\clip(${kLeft.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${kRight.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)}))';
+            baseUnsungSweep += '\\t($tEnd,${tEnd + 1},\\clip(0,0,0,0))';
+
+            rubySungSweep += '\\t($tEnd,${tEnd + 1},\\clip(${rkLeft.toStringAsFixed(1)},${rClipTop.toStringAsFixed(1)},${rkRight.toStringAsFixed(1)},${rClipBottom.toStringAsFixed(1)}))';
+            rubyUnsungSweep += '\\t($tEnd,${tEnd + 1},\\clip(0,0,0,0))';
+
+            sb.writeln('Dialogue: 1,${_formatTime(displayStart)},${_formatTime(displayEnd)},DefaultUnsung,,0,0,0,,{\\an5\\pos(${adjustedCx.toStringAsFixed(1)},${y.toStringAsFixed(1)})$baseUnsungSweep}${node.baseText}');
+            sb.writeln('Dialogue: 1,${_formatTime(displayStart)},${_formatTime(displayEnd)},DefaultSung,,0,0,0,,{\\an5\\pos(${adjustedCx.toStringAsFixed(1)},${y.toStringAsFixed(1)})$baseSungSweep}${node.baseText}');
+            
+            sb.writeln('Dialogue: 1,${_formatTime(displayStart)},${_formatTime(displayEnd)},RubyUnsung,,0,0,0,,{\\an5\\pos(${adjustedRubyCx.toStringAsFixed(1)},${rubyY.toStringAsFixed(1)})$rubyUnsungSweep}$rawRubyText');
+            sb.writeln('Dialogue: 1,${_formatTime(displayStart)},${_formatTime(displayEnd)},RubySung,,0,0,0,,{\\an5\\pos(${adjustedRubyCx.toStringAsFixed(1)},${rubyY.toStringAsFixed(1)})$rubySungSweep}$rawRubyText');
           }
           currentX += w;
         }
@@ -920,37 +1127,51 @@ class AssExporter {
     required double outW,
     required int tStart,
     required int tEnd,
-    required bool isLastNode,
     required Duration displayStart,
     required Duration displayEnd,
     required double fs,
-    String extraTags = '',
+    required int layer,
+    bool reverseClip = false,
   }) {
     double clipTop = y - fs * 1.5;
     double clipBottom = y + fs * 1.5;
     double kLeft = x - outW * 4.0;
-
-    String clipInit =
-        '\\clip(${x.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${x.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
-    String clipStart =
-        '\\clip(${kLeft.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${x.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
-    String clipEnd =
-        '\\clip(${kLeft.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${(x + w).toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
+    double kRight = x + w + outW * 4.0;
 
     String tags =
-        '{$alignmentTag\\pos(${posX.toStringAsFixed(1)},${posY.toStringAsFixed(1)})$extraTags$clipInit'
-        '\\t($tStart,${tStart + 1},$clipStart)'
-        '\\t(${tStart + 1},$tEnd,$clipEnd)';
+        '{$alignmentTag\\pos(${posX.toStringAsFixed(1)},${posY.toStringAsFixed(1)})';
 
-    if (isLastNode) {
+    if (reverseClip) {
+      String clipInit =
+          '\\clip(${kLeft.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${kRight.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
+      String clipStart =
+          '\\clip(${x.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${kRight.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
+      String clipEnd =
+          '\\clip(${(x + w).toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${kRight.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
+      String clipFinal = '\\clip(0,0,0,0)';
+
+      tags += '$clipInit'
+          '\\t($tStart,${tStart + 1},$clipStart)'
+          '\\t(${tStart + 1},$tEnd,$clipEnd)'
+          '\\t($tEnd,${tEnd + 1},$clipFinal)}';
+    } else {
+      String clipInit =
+          '\\clip(${x.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${x.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
+      String clipStart =
+          '\\clip(${kLeft.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${x.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
+      String clipEnd =
+          '\\clip(${kLeft.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${(x + w).toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
       String clipFinal =
-          '\\clip(${kLeft.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${(x + w + outW * 4.0).toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
-      tags += '\\t($tEnd,${tEnd + 1},$clipFinal)';
+          '\\clip(${kLeft.toStringAsFixed(1)},${clipTop.toStringAsFixed(1)},${kRight.toStringAsFixed(1)},${clipBottom.toStringAsFixed(1)})';
+
+      tags += '$clipInit'
+          '\\t($tStart,${tStart + 1},$clipStart)'
+          '\\t(${tStart + 1},$tEnd,$clipEnd)'
+          '\\t($tEnd,${tEnd + 1},$clipFinal)}';
     }
-    tags += '}';
 
     sb.writeln(
-      'Dialogue: 0,${_formatTime(displayStart)},${_formatTime(displayEnd)},$style,,0,0,0,,$tags$rawText',
+      'Dialogue: $layer,${_formatTime(displayStart)},${_formatTime(displayEnd)},$style,,0,0,0,,$tags$rawText',
     );
   }
 }

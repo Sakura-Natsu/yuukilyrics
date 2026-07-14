@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
+import 'package:flutter/rendering.dart';
 import '../services/lyrics_state_service.dart';
 import '../services/media_player_service.dart';
 import '../models/lyric_ast.dart';
@@ -57,9 +57,8 @@ class LyricsEditor extends StatefulWidget {
 class _LyricsEditorState extends State<LyricsEditor> {
   late LrcSyntaxController _textController;
   late FocusNode _textFocusNode;
-  final ItemScrollController _itemScrollController = ItemScrollController();
-  final ItemPositionsListener _itemPositionsListener =
-      ItemPositionsListener.create();
+  final ScrollController _scrollController = ScrollController();
+  final Map<int, GlobalKey> _lineKeys = {};
   int _currentActiveLine = -1;
   int _lastActiveCursorLine = -1;
 
@@ -103,7 +102,10 @@ class _LyricsEditorState extends State<LyricsEditor> {
 
   void _onTextChanged() {
     if (mounted) {
-      setState(() {});
+      // Only rebuild if we are in text mode, otherwise standard mode handles its own state
+      if (widget.isTextMode) {
+        setState(() {});
+      }
     }
   }
 
@@ -132,9 +134,7 @@ class _LyricsEditorState extends State<LyricsEditor> {
           if (sel != null) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               widget.lyricsState.setSelection(sel[0], sel[1]);
-              if (_itemScrollController.isAttached) {
-                _itemScrollController.jumpTo(index: sel[0], alignment: 0.3);
-              }
+              _scrollToLine(sel[0], 0.3);
             });
           }
         }
@@ -183,10 +183,19 @@ class _LyricsEditorState extends State<LyricsEditor> {
     return null;
   }
 
+  String _lastRawText = "";
+
   void _onStateChanged() {
     final cleanText = widget.lyricsState.rawText.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
     if (_textController.text != cleanText) {
       _textController.text = cleanText;
+    }
+
+    if (_lastRawText != cleanText) {
+      _lastRawText = cleanText;
+      if (mounted && !widget.isTextMode) {
+        setState(() {}); // Rebuild list structure only when text actually changes
+      }
     }
 
     // Auto-scroll to follow active tagging cursor line if tagging is active
@@ -195,26 +204,14 @@ class _LyricsEditorState extends State<LyricsEditor> {
       final lineIdx = ac.lineIndex;
       if (lineIdx != _lastActiveCursorLine) {
         _lastActiveCursorLine = lineIdx;
-        if (_itemScrollController.isAttached) {
-          _itemScrollController.scrollTo(
-            index: lineIdx,
-            duration: const Duration(milliseconds: 300),
-            curve: Curves.easeInOut,
-            alignment:
-                0.3, // Keeps the active cursor line centered/upper-centered
-          );
-        }
+        _scrollToLine(lineIdx, 0.3);
       }
     } else {
       _lastActiveCursorLine = -1;
     }
-
-    setState(() {});
   }
 
   void _onPositionChanged() {
-    setState(() {});
-
     // If tagging mode is active, do NOT scroll based on audio playback time
     // to avoid layout fights/conflicts with manual scrolling or cursor scrolling.
     if (widget.lyricsState.activeCursor != null) {
@@ -234,16 +231,53 @@ class _LyricsEditorState extends State<LyricsEditor> {
       }
       if (newActiveLine != -1 && newActiveLine != _currentActiveLine) {
         _currentActiveLine = newActiveLine;
-        if (_itemScrollController.isAttached) {
-          _itemScrollController.scrollTo(
-            index: newActiveLine,
-            duration: const Duration(milliseconds: 300),
-            curve: Curves.easeInOut,
-            alignment: 0.1, // Near the top, approx 2nd line
-          );
-        }
+        _scrollToLine(newActiveLine, 0.1);
       }
     }
+  }
+
+  void _scrollToLine(int lineIdx, double targetAlignment) {
+    if (!_scrollController.hasClients) return;
+
+    final key = _lineKeys[lineIdx];
+    final context = key?.currentContext;
+    
+    if (context != null) {
+      final box = context.findRenderObject() as RenderBox?;
+      if (box != null) {
+        final viewport = RenderAbstractViewport.of(box);
+        final targetOffset = viewport.getOffsetToReveal(box, 0.0).offset;
+        final viewportHeight = _scrollController.position.viewportDimension;
+        
+        // 直接让当前行出现在视图上部 (targetAlignment，如 30%)
+        double desiredScroll = targetOffset - (viewportHeight * targetAlignment);
+        
+        // 限制滚动边界：顶部钉死在0，底部钉死在 maxScrollExtent，不再反弹
+        desiredScroll = desiredScroll.clamp(
+          0.0,
+          _scrollController.position.maxScrollExtent,
+        );
+        
+        _scrollController.animateTo(
+          desiredScroll,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+        );
+        return;
+      }
+    }
+    
+    // 降级：如果跳到了视野外尚未构建的行，按照平均高度估算并滚动
+    double estimatedScroll = lineIdx * 60.0;
+    estimatedScroll = estimatedScroll.clamp(
+      0.0,
+      _scrollController.position.maxScrollExtent,
+    );
+    _scrollController.animateTo(
+      estimatedScroll,
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   Duration? _getLineStartTime(LyricLine line) {
@@ -433,44 +467,68 @@ class _LyricsEditorState extends State<LyricsEditor> {
       );
     }
 
-    return ScrollablePositionedList.builder(
-      itemCount: doc.lines.length + 1,
-      itemScrollController: _itemScrollController,
-      itemPositionsListener: _itemPositionsListener,
+    return ListView.builder(
+      itemCount: doc.lines.length,
+      padding: EdgeInsets.zero,
+      controller: _scrollController,
       itemBuilder: (context, lineIndex) {
-        if (lineIndex == doc.lines.length) {
-          return SizedBox(height: MediaQuery.of(context).size.height * 0.6);
-        }
+        final key = _lineKeys.putIfAbsent(lineIndex, () => GlobalKey());
 
-        final line = doc.lines[lineIndex];
-        if (line.nodes.isEmpty) return const SizedBox(height: 8);
-
-        // Check if line has any visible content
-        bool hasContent = line.nodes.any(
-          (n) =>
-              n is LyricRuby ||
-              n is LyricTimeTag ||
-              (n is LyricText && n.text.trim().isNotEmpty),
-        );
-        if (!hasContent) return const SizedBox(height: 8);
-
-        final cells = _buildCharCells(line.nodes, lineIndex);
-        if (cells.isEmpty) return const SizedBox(height: 8);
-
-        return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 10.0, horizontal: 4.0),
-          child: Row(
-            children: [
-              Flexible(
-                child: Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.end,
-                  spacing: 0,
-                  runSpacing: 10.0,
-                  children: cells.map(_buildCharCell).toList(),
+        return ListenableBuilder(
+          key: key,
+          listenable: Listenable.merge([
+            widget.lyricsState,
+            if (widget.mediaPlayer != null) widget.mediaPlayer!,
+          ]),
+          builder: (context, _) {
+            final currentDoc = widget.lyricsState.document;
+            if (currentDoc == null || lineIndex >= currentDoc.lines.length) {
+              return const SizedBox(height: 8);
+            }
+            final line = currentDoc.lines[lineIndex];
+            // Check if line has any visible content
+            bool hasContent = line.nodes.any(
+              (n) =>
+                  n is LyricRuby ||
+                  n is LyricTimeTag ||
+                  (n is LyricText && n.text.trim().isNotEmpty),
+            );
+            if (line.nodes.isEmpty || !hasContent) {
+              return Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10.0, horizontal: 8.0),
+                  child: Container(
+                    width: 32,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
                 ),
+              );
+            }
+
+            final cells = _buildCharCells(line.nodes, lineIndex);
+            if (cells.isEmpty) return const SizedBox(height: 8);
+
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10.0, horizontal: 4.0),
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.end,
+                      spacing: 0,
+                      runSpacing: 10.0,
+                      children: cells.map(_buildCharCell).toList(),
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            );
+          },
         );
       },
     );
@@ -581,7 +639,7 @@ class _LyricsEditorState extends State<LyricsEditor> {
         // Find next cell with a startTime
         Duration? nextStart;
         for (int j = i + 1; j < cells.length; j++) {
-          if (cells[j].startTimes.isNotEmpty) {
+          if (cells[j].startTimes.isNotEmpty && cells[j].startTimes.first != null) {
             nextStart = cells[j].startTimes.first;
             break;
           }
@@ -620,6 +678,7 @@ class _LyricsEditorState extends State<LyricsEditor> {
         }
         if (prevIdx >= 0 &&
             cells[prevIdx].startTimes.isNotEmpty &&
+            cells[prevIdx].startTimes.first != null &&
             cells[prevIdx].endTime != null) {
           // Count how many chars share this time span
           int spanStart = prevIdx;
@@ -718,8 +777,8 @@ class _LyricsEditorState extends State<LyricsEditor> {
 
     final bool isMobile = Platform.isAndroid || Platform.isIOS;
 
-    return GestureDetector(
-      onTap: () {
+    return Listener(
+      onPointerDown: (_) {
         widget.lyricsState.setSelection(
           cell.lineIndex,
           cell.nodeIndex,
@@ -727,18 +786,19 @@ class _LyricsEditorState extends State<LyricsEditor> {
           cell.tagNodeIndex,
         );
       },
-      onDoubleTap: (!isMobile && globalStartTime != null)
-          ? () {
-              widget.mediaPlayer?.seek(globalStartTime);
-              widget.mediaPlayer?.play();
-            }
-          : null,
-      onLongPress: (globalStartTime != null)
-          ? () {
-              widget.mediaPlayer?.seek(globalStartTime);
-              widget.mediaPlayer?.play();
-            }
-          : null,
+      child: GestureDetector(
+        onDoubleTap: (!isMobile && globalStartTime != null)
+            ? () {
+                widget.mediaPlayer?.seek(globalStartTime);
+                widget.mediaPlayer?.play();
+              }
+            : null,
+        onLongPress: (globalStartTime != null)
+            ? () {
+                widget.mediaPlayer?.seek(globalStartTime);
+                widget.mediaPlayer?.play();
+              }
+            : null,
       child: Container(
         decoration: BoxDecoration(
           color: (isSelected || isActiveCursorNode)
@@ -805,8 +865,8 @@ class _LyricsEditorState extends State<LyricsEditor> {
                             : cs.primary.withAlpha(180);
                       }
 
-                      return GestureDetector(
-                        onTap: () => widget.lyricsState.setActiveCursorByTap(
+                      return Listener(
+                        onPointerDown: (_) => widget.lyricsState.setActiveCursorByTap(
                           cell.lineIndex,
                           cell.nodeIndex,
                           slotIdx,
@@ -849,6 +909,7 @@ class _LyricsEditorState extends State<LyricsEditor> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

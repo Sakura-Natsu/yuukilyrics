@@ -97,7 +97,7 @@ class LyricsStateService extends ChangeNotifier {
   /// 1) Mark it as selected (for toolbar actions)
   /// 2) Move the active tagging cursor to its first slot (if tagging mode is active)
   void setSelection(int lineIndex, int nodeIndex, [int charOffset = 0, int? tagNodeIndex]) {
-    _selectionPath = [lineIndex, nodeIndex, charOffset];
+    _selectionPath = [lineIndex, nodeIndex, charOffset, tagNodeIndex ?? -1];
 
     // Also jump the active cursor to the first slot of this node
     if (_activeCursor != null) {
@@ -290,83 +290,125 @@ class LyricsStateService extends ChangeNotifier {
 
     final node = line.nodes[ni];
     
-    if (node is! LyricRuby) {
-      if (node is LyricText) {
-        final charOffset = _selectionPath!.length > 2 ? _selectionPath![2] : 0;
-        final text = node.text;
+    if (node is LyricRuby) {
+      final rubyNode = node;
+      final tags = rubyNode.rubyNodes.whereType<LyricTimeTag>().where((t) => t.type != 10).toList();
+      final tag10List = rubyNode.rubyNodes.whereType<LyricTimeTag>().where((t) => t.type == 10).toList();
+      
+      final textBuf = StringBuffer();
+      for (final rn in rubyNode.rubyNodes) {
+        if (rn is LyricText) textBuf.write(rn.text);
+      }
+      final rubyText = textBuf.toString();
+      
+      tags.add(LyricTimeTag(type: null, time: ''));
+      
+      if (tags.isNotEmpty) {
+        tags[0] = LyricTimeTag(type: tags.length, time: tags[0].time);
+      }
+      for (int i = 1; i < tags.length; i++) {
+        tags[i] = LyricTimeTag(type: null, time: tags[i].time);
+      }
+      
+      final newNodes = _rebuildRubyNodes(tags, rubyText);
+      if (tag10List.isNotEmpty) newNodes.add(tag10List.first);
+      
+      line.nodes[ni] = LyricRuby(baseText: rubyNode.baseText, rubyNodes: newNodes);
+      _syncRawText();
+      notifyListeners();
+      return;
+    }
 
-        if (charOffset == 0) {
-          // Insert the tag right before this LyricText
-          line.nodes.insert(ni, LyricTimeTag(type: 1, time: ''));
-        } else if (charOffset > 0 && charOffset < text.length) {
-          // Split the text into two LyricText nodes and insert a tag in between
-          final leftText = text.substring(0, charOffset);
-          final rightText = text.substring(charOffset);
+    if (node is LyricText) {
+      final charOffset = _selectionPath!.length > 2 ? _selectionPath![2] : 0;
+      final tagNodeIndex = _selectionPath!.length > 3 ? _selectionPath![3] : -1;
+      final text = node.text;
 
-          line.nodes[ni] = LyricText(leftText);
-          line.nodes.insert(ni + 1, LyricTimeTag(type: 1, time: ''));
-          line.nodes.insert(ni + 2, LyricText(rightText));
-        } else {
-          // Fallback: insert before
-          line.nodes.insert(ni, LyricTimeTag(type: 1, time: ''));
+      // Has a preceding tag and we tapped the first char
+      if (charOffset == 0 && tagNodeIndex != -1 && tagNodeIndex < line.nodes.length) {
+        final precedingNode = line.nodes[tagNodeIndex];
+        if (precedingNode is LyricTimeTag && precedingNode.type != 10) {
+          final targetChar = text[0];
+          final rightText = text.substring(1);
+          
+          final rubyNodes = <LyricNode>[
+             LyricTimeTag(type: 2, time: precedingNode.time),
+             LyricTimeTag(type: null, time: ''),
+             LyricText(''),
+          ];
+          
+          final newRuby = LyricRuby(baseText: targetChar, rubyNodes: rubyNodes);
+          
+          final replacement = <LyricNode>[newRuby];
+          if (rightText.isNotEmpty) replacement.add(LyricText(rightText));
+          
+          // tagNodeIndex could be separated by spaces? Usually they are adjacent.
+          line.nodes.replaceRange(tagNodeIndex, ni + 1, replacement);
+          _selectionPath = [li, tagNodeIndex, 0, tagNodeIndex];
+          _syncRawText();
+          notifyListeners();
+          return;
         }
-
-        _syncRawText();
-        notifyListeners();
-        return;
       }
 
+      // No preceding tag OR clicked in the middle of text
+      if (charOffset == 0) {
+        line.nodes.insert(ni, LyricTimeTag(type: 1, time: ''));
+        _selectionPath = [li, ni + 1, 0, ni];
+      } else if (charOffset > 0 && charOffset < text.length) {
+        final leftText = text.substring(0, charOffset);
+        final rightText = text.substring(charOffset);
+        line.nodes[ni] = LyricText(leftText);
+        line.nodes.insert(ni + 1, LyricTimeTag(type: 1, time: ''));
+        line.nodes.insert(ni + 2, LyricText(rightText));
+        _selectionPath = [li, ni + 2, 0, ni + 1];
+      } else {
+        line.nodes.insert(ni, LyricTimeTag(type: 1, time: ''));
+        _selectionPath = [li, ni + 1, 0, ni];
+      }
+
+      _syncRawText();
+      notifyListeners();
+      return;
+    }
+
+    if (node is LyricTimeTag) {
+      if (node.type == 10) return;
       final rubyNodes = <LyricNode>[];
       String baseText = '';
       int removeCount = 1;
       
-      if (node is LyricTimeTag) {
-        if (node.type == 10) return;
-        rubyNodes.add(LyricTimeTag(type: 2, time: node.time));
-        if (ni + 1 < line.nodes.length && line.nodes[ni + 1] is LyricText) {
-          baseText = (line.nodes[ni + 1] as LyricText).text;
-          removeCount = 2;
+      rubyNodes.add(LyricTimeTag(type: 2, time: node.time));
+      if (ni + 1 < line.nodes.length && line.nodes[ni + 1] is LyricText) {
+        final textNode = line.nodes[ni + 1] as LyricText;
+        if (textNode.text.isNotEmpty) {
+           baseText = textNode.text[0];
+           final rightText = textNode.text.substring(1);
+           if (rightText.isNotEmpty) {
+              line.nodes[ni + 1] = LyricText(rightText);
+           } else {
+              removeCount = 2;
+           }
         }
       } else {
         return;
       }
       
       rubyNodes.add(LyricTimeTag(type: null, time: ''));
-      line.nodes[ni] = LyricRuby(baseText: baseText, rubyNodes: rubyNodes);
+      rubyNodes.add(LyricText(''));
+      final newRuby = LyricRuby(baseText: baseText, rubyNodes: rubyNodes);
+      
       if (removeCount == 2) {
-        line.nodes.removeAt(ni + 1);
+         line.nodes.replaceRange(ni, ni + 2, [newRuby]);
+      } else {
+         line.nodes[ni] = newRuby;
       }
+      _selectionPath = [li, ni, 0, ni];
+      
       _syncRawText();
       notifyListeners();
       return;
     }
-
-    final rubyNode = node;
-    final tags = rubyNode.rubyNodes.whereType<LyricTimeTag>().where((t) => t.type != 10).toList();
-    final tag10List = rubyNode.rubyNodes.whereType<LyricTimeTag>().where((t) => t.type == 10).toList();
-    
-    final textBuf = StringBuffer();
-    for (final rn in rubyNode.rubyNodes) {
-      if (rn is LyricText) textBuf.write(rn.text);
-    }
-    final rubyText = textBuf.toString();
-    
-    tags.add(LyricTimeTag(type: null, time: ''));
-    
-    if (tags.isNotEmpty) {
-      tags[0] = LyricTimeTag(type: tags.length >= 2 ? tags.length : 2, time: tags[0].time);
-    }
-    for (int i = 1; i < tags.length; i++) {
-      tags[i] = LyricTimeTag(type: null, time: tags[i].time);
-    }
-    
-    final newNodes = _rebuildRubyNodes(tags, rubyText);
-    if (tag10List.isNotEmpty) newNodes.add(tag10List.first);
-    
-    line.nodes[ni] = LyricRuby(baseText: rubyNode.baseText, rubyNodes: newNodes);
-
-    _syncRawText();
-    notifyListeners();
   }
 
   void removeCursorFromSelected() {
@@ -387,11 +429,9 @@ class LyricsStateService extends ChangeNotifier {
       }
       final rubyText = textBuf.toString();
       
-      if (tags.length > 1) {
+      if (tags.length > 2) {
         tags.removeLast();
-        if (tags.isNotEmpty) {
-           tags[0] = LyricTimeTag(type: tags.length >= 2 ? tags.length : null, time: tags[0].time);
-        }
+        tags[0] = LyricTimeTag(type: tags.length, time: tags[0].time);
         for (int i = 1; i < tags.length; i++) {
           tags[i] = LyricTimeTag(type: null, time: tags[i].time);
         }
@@ -400,13 +440,38 @@ class LyricsStateService extends ChangeNotifier {
         if (tag10List.isNotEmpty) newNodes.add(tag10List.first);
         
         line.nodes[ni] = LyricRuby(baseText: node.baseText, rubyNodes: newNodes);
+      } else {
+        // tags.length <= 2: Removing one tag from a 2-tag ruby leaves 1 tag.
+        // Downgrade to [1] + text
+        final replacement = <LyricNode>[];
+        if (tags.isNotEmpty) {
+           replacement.add(LyricTimeTag(type: 1, time: tags[0].time));
+        }
         
-      } else if (tags.length == 1) {
-        line.nodes[ni] = LyricText(node.baseText);
+        final combinedText = node.baseText + rubyText;
+        if (combinedText.isNotEmpty) {
+          replacement.add(LyricText(combinedText));
+        }
+        
+        line.nodes.replaceRange(ni, ni + 1, replacement);
+        
+        if (tags.isNotEmpty && combinedText.isNotEmpty) {
+           _selectionPath = [li, ni + 1, 0, ni];
+        } else if (tags.isNotEmpty) {
+           _selectionPath = [li, ni, 0, -1];
+        } else {
+           _selectionPath = [li, ni, 0, -1];
+        }
       }
     } else if (node is LyricTimeTag && node.type != 10) {
-       if (ni + 1 < line.nodes.length && line.nodes[ni + 1] is LyricText) {
-         line.nodes.removeAt(ni);
+       line.nodes.removeAt(ni);
+       _selectionPath = null;
+    } else if (node is LyricText) {
+       final tagNodeIndex = _selectionPath!.length > 3 ? _selectionPath![3] : -1;
+       if (tagNodeIndex != -1 && tagNodeIndex < line.nodes.length && line.nodes[tagNodeIndex] is LyricTimeTag) {
+          line.nodes.removeAt(tagNodeIndex);
+          // The LyricText shifts left by 1 since we removed the tag before it
+          _selectionPath = [li, tagNodeIndex, _selectionPath![2], -1];
        }
     }
 
